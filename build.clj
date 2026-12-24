@@ -67,7 +67,7 @@
                              [:id "whilo"]
                              [:name "Christian Weilbach"]
                              [:email "ch_weil@topiq.es"]]]]})
-  (b/copy-dir {:src-dirs ["src/clojure" "classes"]
+  (b/copy-dir {:src-dirs ["src/clojure" "resources" "classes"]
                :target-dir class-dir})
   (b/jar {:class-dir class-dir
           :jar-file jar-file}))

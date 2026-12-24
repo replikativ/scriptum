@@ -719,6 +719,10 @@ clj -T:build compile-tck && clj -M:local:tck -m scriptum.tck-runner
 - Clojure 1.12.0+
 - Apache Lucene 10.3.2 (pulled from Maven Central)
 
+Scriptum also runs in a GraalVM native image. The jar brings the configuration
+that Lucene needs for it, for the index and query types that `scriptum.core`
+offers. An analyzer of your own may need more.
+
 ## Development
 
 ```bash
