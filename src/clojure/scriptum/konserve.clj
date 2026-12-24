@@ -1916,7 +1916,7 @@
          ;; like a branch and holds Lucene files; anything else is somebody's.
          view-like? (fn [^java.io.File d]
                       (and (re-matches branch-name-pattern (.getName d))
-                           (let [fs (or (.list d) (make-array String 0))]
+                           (let [^"[Ljava.lang.String;" fs (or (.list d) (make-array String 0))]
                              (or (zero? (alength fs))
                                  (some #(or (= IndexWriter/WRITE_LOCK_NAME %)
                                             (re-find #"^(_|segments|pending_segments)" %))

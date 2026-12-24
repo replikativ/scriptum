@@ -167,6 +167,16 @@
           (is (= 1 (count results)))
           (is (= "{\"key\":\"value\"}" (get (first results) "metadata")))))
 
+      (testing "values of other types"
+        (doseq [[i value] (map-indexed vector [42 Long/MAX_VALUE 1.5 (float 2.5) :keyword])
+                :let [id (str "typed-" i)
+                      document {:id {:value id :type :string}
+                                :stored {:value value :type :stored-only}}]]
+          (sc/add-doc writer document)
+          (sc/update-doc writer "id" id document)
+          (is (= [(str value)]
+                 (map #(str (get % "stored")) (sc/search writer {:term [:id id]}))))))
+
       (finally
         (sc/close! writer)
         (delete-dir-recursive path)))))

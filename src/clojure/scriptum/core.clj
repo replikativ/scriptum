@@ -47,7 +47,8 @@
   ;; branch is a directory in one model and a manifest in the other.
   )
 
-(defonce ^:private ^Cleaner snapshot-cleaner (Cleaner/create))
+;; Made on first use: it owns a thread, which can't be in a GraalVM image.
+(defonce ^:private snapshot-cleaner (delay (Cleaner/create)))
 (defonce ^:private snapshot-resource-lock (Object.))
 (defonce ^:private ^IdentityHashMap snapshot-resources (IdentityHashMap.))
 
@@ -130,7 +131,7 @@
                                   resource cleanable* closed?)
         cleanup (->SnapshotLeaseCleanup resource closed?)]
     (try
-      (reset! cleanable* (.register snapshot-cleaner snapshot cleanup))
+      (reset! cleanable* (.register ^Cleaner @snapshot-cleaner snapshot cleanup))
       snapshot
       (catch Throwable failure
         (release-snapshot-resource! resource)
@@ -633,6 +634,18 @@
   [sw doc]
   (.addDocument ^BranchIndexWriter (->writer sw) doc))
 
+(defn- stored-field
+  "A field of the type of `v` that is stored, but not indexed."
+  ^StoredField [^String fname v]
+  (cond
+    (string? v) (StoredField. fname ^String v)
+    (and (int? v) (<= Integer/MIN_VALUE v Integer/MAX_VALUE)) (StoredField. fname (int v))
+    (int? v) (StoredField. fname (long v))
+    (instance? Float v) (StoredField. fname (float v))
+    (instance? Double v) (StoredField. fname (double v))
+    (bytes? v) (StoredField. fname ^bytes v)
+    :else (StoredField. fname (str v))))
+
 (defn add-doc
   "Add a document to the branch.
 
@@ -725,15 +738,7 @@
             (.add doc (DoubleField. fname (double v) store))
 
             :stored-only
-            (.add doc (StoredField. fname
-                                    (cond
-                                      (string? v) v
-                                      (int? v) (int v)
-                                      (instance? Long v) (long v)
-                                      (instance? Float v) (float v)
-                                      (instance? Double v) (double v)
-                                      (bytes? v) v
-                                      :else (str v))))
+            (.add doc (stored-field fname v))
 
             :vector
             (let [sim (case (or similarity :euclidean)
@@ -748,7 +753,7 @@
   "Delete documents matching the given term field and value."
   [sw ^String field ^String value]
   (let [^BranchIndexWriter writer (->writer sw)]
-    (.deleteDocuments writer (into-array Term [(Term. field value)]))))
+    (.deleteDocuments writer ^"[Lorg.apache.lucene.index.Term;" (into-array Term [(Term. field value)]))))
 
 (defn delete-query
   "Delete documents matching a pre-built Lucene query.
@@ -758,7 +763,7 @@
    reaching through Scriptum to its BranchIndexWriter."
   [sw ^Query query]
   (let [^BranchIndexWriter writer (->writer sw)]
-    (.deleteDocuments writer (into-array Query [query]))))
+    (.deleteDocuments writer ^"[Lorg.apache.lucene.search.Query;" (into-array Query [query]))))
 
 (defn expunge-deletes!
   "Remove the content of deleted documents from this index.
@@ -835,15 +840,7 @@
             (.add doc (DoubleField. fname (double v) store))
 
             :stored-only
-            (.add doc (StoredField. fname
-                                    (cond
-                                      (string? v) v
-                                      (int? v) (int v)
-                                      (instance? Long v) (long v)
-                                      (instance? Float v) (float v)
-                                      (instance? Double v) (double v)
-                                      (bytes? v) v
-                                      :else (str v))))
+            (.add doc (stored-field fname v))
 
             :vector
             (let [sim (case (or similarity :euclidean)
@@ -1153,10 +1150,11 @@
     ;; Matches docs where title OR content contains 'clojure reactive'"
   ([fields text]
    (multi-field-query fields text (StandardAnalyzer.)))
-  ([fields text ^Analyzer analyzer]
-   (let [field-arr  (into-array String (map name fields))
-         occurs-arr (into-array BooleanClause$Occur
-                                (repeat (count fields) BooleanClause$Occur/SHOULD))]
+  ([fields ^String text ^Analyzer analyzer]
+   (let [^"[Ljava.lang.String;" field-arr (into-array String (map name fields))
+         ^"[Lorg.apache.lucene.search.BooleanClause$Occur;" occurs-arr
+         (into-array BooleanClause$Occur
+                     (repeat (count fields) BooleanClause$Occur/SHOULD))]
      (MultiFieldQueryParser/parse text field-arr occurs-arr analyzer))))
 
 (defn bool-query
@@ -1199,9 +1197,10 @@
       (TermQuery. (Term. (name field) (str value))))
 
     (string? query)
-    (let [fields (into-array String
-                             (sort (org.apache.lucene.index.FieldInfos/getIndexedFields
-                                    reader)))]
+    (let [^"[Ljava.lang.String;" fields
+          (into-array String
+                      (sort (org.apache.lucene.index.FieldInfos/getIndexedFields
+                             reader)))]
       (if (zero? (alength fields))
         (MatchAllDocsQuery.)
         (.parse (MultiFieldQueryParser. fields (StandardAnalyzer.)) ^String query)))
@@ -1279,8 +1278,8 @@
          ^DirectoryReader reader (or reader (.openReader writer))]
      (try
        (let [searcher (IndexSearcher. reader)
-             q (->query reader query)
-             top-docs (.search searcher q (int limit))
+             ^Query q (->query reader query)
+             ^TopDocs top-docs (.search searcher q (int limit))
              hits (.-scoreDocs top-docs)]
          (hits->results searcher hits fields))
        ;; Close only what we opened. A caller-supplied reader outlives this
@@ -1337,7 +1336,7 @@
   ([^StoreSnapshot snapshot query {:keys [limit fields] :or {limit 10}}]
    (let [^DirectoryReader reader (:reader snapshot)
          searcher (IndexSearcher. reader)
-         top-docs (.search searcher (->query reader query) (int limit))]
+         ^TopDocs top-docs (.search searcher ^Query (->query reader query) (int limit))]
      (hits->results searcher (.-scoreDocs top-docs) fields))))
 
 (defn count-store-snapshot
@@ -1437,10 +1436,11 @@
                                               (float (:score after)))))
            ;; Ask for one extra candidate so exhaustion is exact even when the
            ;; remaining hit count is exactly one full page.
-           top-docs (if (= :doc-id order)
-                      (.searchAfter searcher after-doc q (int (inc page-size))
-                                    Sort/INDEXORDER false)
-                      (.searchAfter searcher after-doc q (int (inc page-size))))
+           ^TopDocs top-docs
+           (if (= :doc-id order)
+             (.searchAfter searcher after-doc q (int (inc page-size))
+                           Sort/INDEXORDER false)
+             (.searchAfter searcher after-doc q (int (inc page-size))))
            score-docs (vec (.-scoreDocs top-docs))
            more? (> (count score-docs) page-size)
            page-hits (if more? (subvec score-docs 0 page-size) score-docs)
@@ -1474,7 +1474,7 @@
   :custom-metadata is a map of any non-scriptum keys stored in commit user-data."
   [sw]
   (let [^BranchIndexWriter writer (->writer sw)]
-    (mapv (fn [m]
+    (mapv (fn [^java.util.Map m]
             (let [base {:generation (.get m "generation")
                         :snapshot-id (.get m "snapshotId")
                         :segment-count (.get m "segmentCount")
@@ -1607,14 +1607,15 @@
                ;; open, i.e. the documented main+feature workflow, and erasing
                ;; that branch's metadata on every collection of main is not a
                ;; defensible reading of a lock being held.
-               (let [bw (try (BranchIndexWriter/open (->path base-path) bname
-                                                     (StandardAnalyzer.))
-                             (catch Exception _ nil))]
+               (let [^BranchIndexWriter bw
+                     (try (BranchIndexWriter/open (->path base-path) bname
+                                                  (StandardAnalyzer.))
+                          (catch Exception _ nil))]
                  (if-not bw
                    acc
                    (try
                      (assoc acc bname
-                            (mapv (fn [m]
+                            (mapv (fn [^java.util.Map m]
                                     {:generation (.get m "generation")
                                      :custom-metadata
                                      (when-let [cm (.get m "customMetadata")]

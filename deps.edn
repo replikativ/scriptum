@@ -1,4 +1,4 @@
-{:paths ["src/clojure" "src/java" "classes"]
+{:paths ["src/clojure" "src/java" "resources" "classes"]
 
  :deps/prep-lib {:alias :build
                  :fn compile-java

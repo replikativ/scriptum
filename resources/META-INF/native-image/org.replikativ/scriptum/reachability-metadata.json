@@ -1,0 +1,166 @@
+{
+ "reflection": [
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.BytesTermAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.CharTermAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.FlagsAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.KeywordAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.OffsetAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.PackedTokenAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.PayloadAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.PositionIncrementAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.PositionLengthAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.SentenceAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.TermFrequencyAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.analysis.tokenattributes.TypeAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.search.BoostAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.search.MaxNonCompetitiveBoostAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.search.FuzzyTermsEnum$AutomatonAttributeImpl",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": []
+    }
+   ]
+  },
+  {
+   "type": "org.apache.lucene.store.MemorySegmentIndexInputProvider",
+   "methods": [
+    {
+     "name": "<init>",
+     "parameterTypes": [
+      "int"
+     ]
+    }
+   ]
+  }
+ ],
+ "foreign": {
+  "downcalls": [
+   {
+    "returnType": "jint",
+    "parameterTypes": [
+     "void*",
+     "jlong",
+     "jint"
+    ]
+   },
+   {
+    "returnType": "jint",
+    "parameterTypes": []
+   }
+  ]
+ }
+}
