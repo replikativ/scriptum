@@ -988,6 +988,23 @@ public class BranchIndexWriter implements Closeable {
   }
 
   /**
+   * Rewrite every segment that holds a deleted document, so that the next commit names no file with
+   * the content of one.
+   *
+   * <p>A delete only marks a document: its stored fields and terms stay in the segment until a merge
+   * happens to include it. Blocks until the merges are done. Costs a rewrite of each affected
+   * segment, whatever its size, and nothing when no document is deleted. Earlier commits, and
+   * branches that share a segment, keep the files they name.
+   *
+   * @return the number of deleted documents that are left, 0 unless others were deleted meanwhile
+   */
+  public int expungeDeletes() throws IOException {
+    writer.forceMergeDeletes(true);
+    IndexWriter.DocStats stats = writer.getDocStats();
+    return stats.maxDoc - stats.numDocs;
+  }
+
+  /**
    * Open a reader on this branch for searching (NRT - sees uncommitted changes).
    *
    * @return a DirectoryReader on this branch

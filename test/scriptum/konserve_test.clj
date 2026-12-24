@@ -2505,6 +2505,50 @@
         (finally
           (sc/close! source))))))
 
+(defn- blobs-with
+  "How many of the blobs that the snapshot at `address` names hold `text`."
+  [store address ^String text]
+  (count
+   (for [blob (vals (sk/snapshot-files store address))
+         :let [content (k/bget store (sk/blob-key blob)
+                               (fn [{:keys [input-stream]}]
+                                 (String. (.readAllBytes ^java.io.InputStream input-stream)
+                                          java.nio.charset.StandardCharsets/ISO_8859_1))
+                               {:sync? true})]
+         :when (.contains ^String content text)]
+     blob)))
+
+(deftest expunge-deletes-removes-the-content-of-deleted-documents
+  (let [s (store)
+        c (cache)
+        doc (fn [n] {:id {:type :string :value (str n) :store? true}
+                     :body (if (= n 7) "k7wq9xj4vbn2 likes tea" (str "person " n))})
+        derive! (fn [address opts f]
+                  (let [generation (sc/begin-generation s c address opts)]
+                    (try
+                      (f generation)
+                      (let [sealed (sc/seal-generation! generation)]
+                        (sc/release-generation! generation)
+                        sealed)
+                      (finally (sc/close! generation)))))]
+    (doseq [[label opts] {"one deleted document in a large segment" {}
+                          "a segment above the size limit for merges" {:max-merged-segment-mb 0.001}}]
+      (testing label
+        (let [base (derive! nil {} (fn [g] (doseq [n (range 200)] (sc/add-doc g (doc n)))))
+              deleted (derive! base opts #(sc/delete-docs % "id" "7"))
+              ;; the deletion is older than the generation that expunges it
+              expunged (derive! deleted opts #(is (= 0 (sc/expunge-deletes! %))))]
+          (is (pos? (blobs-with s base "k7wq9xj4vbn2")))
+          (is (pos? (blobs-with s deleted "k7wq9xj4vbn2")) "a delete leaves the content")
+          (is (zero? (blobs-with s expunged "k7wq9xj4vbn2")))
+          (is (= 199 (count (bodies-at s c expunged))))
+          (is (= 200 (count (bodies-at s c base))) "the source generation is untouched"))))
+    (testing "nothing is rewritten when no document is deleted"
+      (let [base (derive! nil {} (fn [g] (doseq [n (range 20)] (sc/add-doc g (doc n)))))
+            data-files (fn [address] (into {} (remove #(.startsWith ^String (key %) "segments_"))
+                                           (sk/snapshot-files s address)))]
+        (is (= (data-files base) (data-files (derive! base {} sc/expunge-deletes!))))))))
+
 (deftest detached-generation-workspaces-clean-up-idempotently
   (let [s (store)
         c (cache)

@@ -760,6 +760,25 @@
   (let [^BranchIndexWriter writer (->writer sw)]
     (.deleteDocuments writer (into-array Query [query]))))
 
+(defn expunge-deletes!
+  "Remove the content of deleted documents from this index.
+
+  `delete-docs` and `update-doc` only mark a document as deleted: searches no
+  longer find it, but its stored fields and terms stay in the segment files until
+  a merge happens to rewrite them. This rewrites every segment that holds a
+  deleted document, also one shared with another branch. Takes effect with the
+  next `commit!` or `seal-generation!`.
+
+  Meant for erasing data, not as maintenance: it costs a rewrite of each affected
+  segment. The bytes are gone once nothing names the old files any more, so after
+  the commit: other branches, earlier commits (`retain!` or `gc!`), the store's
+  collector and the local cache (`scriptum.konserve/gc-cache!`).
+
+  Returns the number of deleted documents left, which is 0 unless another thread
+  deletes at the same time."
+  [sw]
+  (.expungeDeletes ^BranchIndexWriter (->writer sw)))
+
 (defn update-doc
   "Update a document identified by the given term.
 

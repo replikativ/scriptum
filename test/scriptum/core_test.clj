@@ -353,6 +353,27 @@
         (sc/close! writer)
         (delete-dir-recursive path)))))
 
+(deftest expunge-deletes-rewrites-shared-segments
+  (let [path (temp-dir)
+        writer (sc/create-index path "main")]
+    (try
+      (dotimes [n 20]
+        (sc/add-doc writer {:id {:type :string :value (str n)} :body "shared"}))
+      (sc/commit! writer "shared")
+      (let [branch (sc/fork writer "feature")]
+        (try
+          (sc/delete-docs branch "id" "7")
+          (sc/commit! branch "deleted")
+          (is (= [19 20] [(sc/num-docs branch) (sc/max-doc branch)]) "a delete only marks the document")
+          (is (= 0 (sc/expunge-deletes! branch)))
+          (sc/commit! branch "expunged")
+          (is (= [19 19] [(sc/num-docs branch) (sc/max-doc branch)]))
+          (is (= [20 20] [(sc/num-docs writer) (sc/max-doc writer)]) "the other branch keeps its documents")
+          (finally (sc/close! branch))))
+      (finally
+        (sc/close! writer)
+        (delete-dir-recursive path)))))
+
 (deftest fork-multiple-branches
   (let [path (temp-dir)
         writer (sc/create-index path "main")]
