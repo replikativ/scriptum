@@ -17,6 +17,9 @@ import org.apache.lucene.index.TieredMergePolicy;
  *
  * <p>If ALL segments in a proposed merge are shared, merging them would reduce structural sharing
  * and waste disk space. Merges that include at least one branch-specific segment are allowed.
+ *
+ * <p>The exception is {@link #findForcedDeletesMerges}, which a caller asks for to get rid of deleted
+ * documents: it merges every segment that holds one, shared or not.
  */
 public class BranchAwareMergePolicy extends FilterMergePolicy {
 
@@ -24,6 +27,11 @@ public class BranchAwareMergePolicy extends FilterMergePolicy {
 
   public BranchAwareMergePolicy(MergePolicy delegate) {
     super(delegate);
+    if (delegate instanceof TieredMergePolicy tiered) {
+      // Only used by findForcedDeletesMerges. Lucene's default leaves a segment alone that has at
+      // most 10% deleted documents, and with it the content of those documents.
+      tiered.setForceMergeDeletesPctAllowed(0.0);
+    }
   }
 
   public void setSharedSegmentNames(Set<String> names) {
@@ -88,11 +96,15 @@ public class BranchAwareMergePolicy extends FilterMergePolicy {
     return filterMerges(spec);
   }
 
+  /**
+   * Merges for {@code IndexWriter.forceMergeDeletes}, without the filter of the other merges: a
+   * shared segment that holds a deleted document has to be rewritten for this branch to stop naming
+   * it. The other branches keep the segment they have.
+   */
   @Override
   public MergeSpecification findForcedDeletesMerges(
       SegmentInfos segmentInfos, MergeContext mergeContext) throws IOException {
-    MergeSpecification spec = super.findForcedDeletesMerges(segmentInfos, mergeContext);
-    return filterMerges(spec);
+    return super.findForcedDeletesMerges(segmentInfos, mergeContext);
   }
 
   @Override

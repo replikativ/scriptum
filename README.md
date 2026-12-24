@@ -219,6 +219,7 @@ Auto-detection:
 
 (sc/delete-docs writer "id" "doc-1")           ; delete by field+value
 (sc/update-doc writer "id" "doc-1" new-fields) ; atomic delete+add
+(sc/expunge-deletes! writer)                   ; rewrite segments that still hold deleted documents
 ```
 
 ### Commit & History
@@ -452,6 +453,7 @@ main.close();
 | `addDocument(doc)` | Add a document |
 | `deleteDocuments(terms...)` | Delete by terms |
 | `updateDocument(term, doc)` | Atomic delete+add |
+| `expungeDeletes()` | Rewrite segments that still hold deleted documents |
 | `commit()` / `commit(message)` | Persist changes |
 | `getLastCommitId()` | Get last commit's UUID (Lucene internal) |
 | `getLastContentHash()` | Get last commit's merkle root (if crypto-hash enabled) |
