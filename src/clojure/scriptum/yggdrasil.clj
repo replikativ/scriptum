@@ -129,23 +129,20 @@
   (current-branch [_]
     (keyword current-branch-name))
 
-  (branch! [this name]
-    (let [branch-str (clojure.core/name name)
-          writer (get writers current-branch-name)
-          new-writer (pl/fork writer branch-str)]
-      (assoc this :writers (assoc writers branch-str new-writer))))
-
+  (branch! [this name] (p/branch! this name nil nil))
   (branch! [this name from] (p/branch! this name from nil))
   (branch! [this name from _opts]
     (let [branch-str (clojure.core/name name)
-          ;; `name`, not `str`: `writers` is keyed by plain strings, and
-          ;; `(str :feature)` is ":feature", which never matches. The lookup
-          ;; failed and fell back to the CURRENT branch, so an explicit `from`
-          ;; silently forked the wrong one.
-          from-str (when from (clojure.core/name from))
-          source-writer (or (get writers from-str) (get writers current-branch-name))
-          new-writer (pl/fork source-writer branch-str)]
-      (assoc this :writers (assoc writers branch-str new-writer))))
+          ;; Only an omitted source selects the current writer. Snapshot IDs
+          ;; cannot be opened by this branch-only path.
+          source (cond
+                   (nil? from) current-branch-name
+                   (string? from) from
+                   (simple-ident? from) (clojure.core/name from))
+          writer (get writers source)]
+      (when-not writer
+        (throw (ex-info "Source branch not found" {:source from})))
+      (assoc-in this [:writers branch-str] (pl/fork writer branch-str))))
 
   (delete-branch! [this name] (p/delete-branch! this name nil))
   (delete-branch! [this name _opts]

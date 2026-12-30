@@ -87,6 +87,44 @@
     (compliance/test-branch-isolation fix)
     (compliance/test-delete-branch fix)))
 
+(deftest branch-source-must-exist
+  (let [{:keys [create-system write-entry read-entry commit]} (make-fixture)
+        sys (atom (create-system))
+        branch-dir (java.io.File. (:base-path @sys) "branches")
+        branches #(set (.list branch-dir))
+        read-doc (fn [branch key] (read-entry (p/checkout @sys branch) key))]
+    (try
+      (swap! sys #(-> %
+                      (write-entry "shared" "base")
+                      (commit "base")
+                      (p/branch! :other)
+                      (write-entry "later" "main only")
+                      (commit "main advanced")))
+      (let [before (branches)]
+        (doseq [source [:missing "missing" :missing/main (random-uuid) (str (random-uuid))]]
+          (testing (pr-str source)
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Source branch not found"
+                                  (swap! sys p/branch! :unexpected source)))
+            (is (= #{:main :other} (p/branches @sys)))
+            (is (= before (branches)))
+            (is (= :main (p/current-branch @sys)))
+            (is (= "main only" (read-doc :main "later")))
+            (is (= "base" (read-doc :other "shared")))
+            (is (nil? (read-doc :other "later"))))))
+      (swap! sys #(-> %
+                      (p/branch! :implicit)
+                      (p/branch! :default nil)
+                      (p/branch! :explicit :other)
+                      (p/branch! :named "other" {})))
+      (doseq [branch [:implicit :default]]
+        (is (= "main only" (read-doc branch "later"))))
+      (doseq [branch [:explicit :named]]
+        (is (= "base" (read-doc branch "shared")))
+        (is (nil? (read-doc branch "later"))))
+      (finally
+        (sy/close! @sys)
+        (delete-dir-recursive (:base-path @sys))))))
+
 (deftest graphable-tests
   (let [fix (make-fixture)]
     (compliance/test-history fix)
