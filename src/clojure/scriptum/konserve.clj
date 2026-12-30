@@ -194,17 +194,65 @@
   "The addresses this commit descends from: empty at the start of a lineage,
   one in ordinary history, two or more after a merge.
 
-  RECORDED BUT NOT YET WALKED. Nothing marks through them today, so a superseded
-  commit is still collected exactly as before and chains stay short. They are
-  here because retention needs them and adding them later would have forced a
-  second layout change on published stores — the shape is settled now, and
-  turning it on is a change to the mark rather than to the store.
-
-  When the mark does walk them, a parent that is not in the store must terminate
-  the chain rather than raise: stores written before retention was switched on
-  have their history collected already, and that is not corruption."
+  Ordinary collection keeps exact snapshots and permits missing parents
+  from earlier collections. See `snapshot-lineage` to require history."
   [store address]
   (vec (:parents (read-snapshot store address))))
+
+(defn- retained-snapshot [store address]
+  ;; A truncated parent list must not silently become a new root.
+  (let [{:keys [files parents] :as snapshot} (read-snapshot store address)]
+    (when-not (and (map? files) (every? string? (keys files))
+                   (every? uuid? (vals files))
+                   (vector? parents) (every? uuid? parents)
+                   (= address (snapshot-address files parents)))
+      (throw (ex-info "scriptum: invalid snapshot in retained history"
+                      {:address address})))
+    snapshot))
+
+(defn- check-blobs [store address checked blobs]
+  (reduce (fn [seen blob]
+            (cond
+              (contains? seen blob) seen
+              (k/exists? store (blob-key blob) {:sync? true}) (conj seen blob)
+              :else (throw (ex-info "scriptum: missing blob in retained history"
+                                    {:address address :blob blob}))))
+          checked blobs))
+
+(defn snapshot-lineage
+  "Return the set of snapshot addresses needed to retain the history of `tips`.
+
+  Supply all required canonical and privately held tips as a nonempty
+  set of addresses. The walk does not discover branches or holds. It
+  follows every parent, including both sides of a merge. For a store with
+  previously pruned history, `boundaries` can name the oldest snapshots the
+  owner promises to keep. A reached boundary must exist and is included,
+  but the walk stops there.
+
+  Checks snapshot metadata and the presence of each distinct blob key once.
+  Throws on incomplete history. Use `verify-snapshot` for a byte-level audit.
+
+  This read registers no pin. Exclude writers, branch-head movements,
+  ownership changes and competing collectors from root capture through
+  collection. Pass the result to both `gc!` and `gc-cache!` as extra
+  snapshots on every collection."
+  ([store tips] (snapshot-lineage store tips #{}))
+  ([store tips boundaries]
+   (when-not (and (set? tips) (seq tips) (every? uuid? tips)
+                  (set? boundaries) (every? uuid? boundaries))
+     (throw (ex-info "scriptum: expected snapshot address sets and at least one tip"
+                     {:tips tips :boundaries boundaries})))
+   (loop [todo (vec tips) seen #{} blobs #{}]
+     (if (empty? todo)
+       seen
+       (let [address (peek todo)
+             more (pop todo)]
+         (if (contains? seen address)
+           (recur more seen blobs)
+           (let [{:keys [files parents]} (retained-snapshot store address)]
+             (recur (if (contains? boundaries address) more (into more parents))
+                    (conj seen address)
+                    (check-blobs store address blobs (vals files))))))))))
 
 (defn branch-snapshot
   "The snapshot address `branch` points at, or nil for a branch with no commit.

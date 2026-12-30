@@ -589,9 +589,33 @@ to both collectors:
 (sk/gc-cache! store "/tmp/index-cache" #{held})
 ```
 
-Under yggdrasil this is automatic: the coordinator computes reachability from
-every system's `gc-roots` and the commit graph, and `gc-sweep!` drops the
-candidates it is handed.
+#### Keeping snapshot history
+
+An exact snapshot can still open after collection has removed its parents.
+To retain a history, pass every required branch head and private tip to
+`snapshot-lineage`. For example, on a dedicated Scriptum store with one
+branch and a set of privately held addresses, run the following under
+exclusive ownership.
+
+```clojure
+(let [tips (conj private-tips (sk/branch-snapshot store "main"))
+      held (sk/snapshot-lineage store tips)]
+  (sk/gc! store (sk/store-id-for store) (ku/now) held)
+  (sk/gc-cache! store "/tmp/index-cache" held))
+```
+
+The walk follows every parent, including both sides of a merge. If history
+was already pruned before adoption, use
+`(sk/snapshot-lineage store tips #{captured-base})` to include the captured
+base and stop there. The walk throws if a required record or blob key is
+missing, including at a boundary. It checks addresses and blob-key presence.
+Use `sk/verify-snapshot` separately to audit the bytes.
+
+The caller must exclude writers, branch moves, hold changes and competing
+collectors from root capture until both collections finish. Persist the
+complete list of held tips and boundaries before dropping a private branch.
+Recover that list before allowing collection on restart. The helper records
+no pins. Scriptum's legacy Yggdrasil adapter does not coordinate this walk.
 
 ### Limits worth knowing
 

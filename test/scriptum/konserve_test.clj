@@ -1927,6 +1927,94 @@
                (conj seen x)))
       seen)))
 
+(deftest snapshot-lineage-keeps-private-and-canonical-history
+  (let [s (store)
+        commit! (fn [branch text]
+                  (with-open [d (sk/konserve-directory s (cache) branch)]
+                    (add-doc! d text))
+                  (sk/branch-snapshot s branch))
+        base (commit! "main" "base")
+        canonical (commit! "main" "human")
+        _ (sk/fork-from-snapshot! s "private" base)
+        review (commit! "private" "assistant")
+        tip (commit! "private" "followup")
+        lineage (sk/snapshot-lineage s #{canonical tip})]
+    ;; A writer can also publish an intermediate snapshot when it drops
+    ;; the previous Lucene commit point.
+    (is (= (set/union (ancestors-of s canonical) (ancestors-of s tip)) lineage))
+    (is (set/subset? #{base canonical review tip} lineage))
+    (testing "shared ancestors and blobs each cost one store lookup per walk"
+      (let [read-snapshot sk/read-snapshot
+            exists? k/exists?
+            reads (atom [])
+            checks (atom [])
+            blobs (into #{} (mapcat #(vals (sk/snapshot-files s %))) lineage)]
+        (with-redefs [sk/read-snapshot (fn [store address]
+                                         (swap! reads conj address)
+                                         (read-snapshot store address))
+                      k/exists? (fn [store key opts]
+                                  (swap! checks conj key)
+                                  (exists? store key opts))]
+          (is (= lineage (sk/snapshot-lineage s #{canonical review tip}))))
+        (is (= (frequencies lineage) (frequencies @reads)))
+        (is (= (frequencies (map sk/blob-key blobs)) (frequencies @checks)))))
+    (is (= #{"base"} (bodies-at s (cache) base)))
+    (sk/delete-branch! s "private")
+    (let-the-millisecond-turn-over!)
+    (sk/gc! s (sk/store-id-for s) (ku/now) lineage)
+    (sk/gc-cache! s (cache) lineage)
+    (is (.isDirectory (io/file (cache) "snapshots" (str base))))
+    (let [cold (store)
+          cache' (str *root* "/cold")]
+      (is (= lineage (sk/snapshot-lineage cold #{canonical tip})))
+      (is (= canonical (sk/branch-snapshot cold "main")))
+      (is (nil? (sk/branch-snapshot cold "private")))
+      (is (= #{"base"} (bodies-at cold cache' base)))
+      (is (= #{"base" "human"} (bodies-at cold cache' canonical)))
+      (is (= #{"base" "assistant"} (bodies-at cold cache' review)))
+      (is (= #{"base" "assistant" "followup"} (bodies-at cold cache' tip)))
+      (testing "releasing the review reclaims only the private path"
+        (let-the-millisecond-turn-over!)
+        (sk/gc! cold (sk/store-id-for cold) (ku/now)
+                (sk/snapshot-lineage cold #{canonical}))
+        (is (= (ancestors-of cold canonical) (sk/snapshot-lineage cold #{canonical})))
+        (doseq [address [tip review]]
+          (is (not (k/exists? cold (sk/snapshot-key address) {:sync? true}))))))))
+
+(deftest snapshot-lineage-requires-an-explicit-boundary-for-pruned-history
+  (let [s (store)
+        commit! (fn [text]
+                  (with-open [d (sk/konserve-directory s (cache) "main")]
+                    (add-doc! d text))
+                  (sk/branch-snapshot s "main"))
+        old (commit! "old")
+        base (commit! "base")]
+    ;; An ordinary collection of a store that predates history retention.
+    (let-the-millisecond-turn-over!)
+    (sk/gc! s (sk/store-id-for s))
+    (let [tip (commit! "tip")]
+      (doseq [roots [#{} #{tip} #{old} #{tip nil}]]
+        (is (thrown? clojure.lang.ExceptionInfo (sk/snapshot-lineage s roots))))
+      (is (thrown? clojure.lang.ExceptionInfo (sk/snapshot-lineage s #{tip} #{old}))
+          "the boundary itself must be present")
+      (let [history (sk/snapshot-lineage s #{tip} #{base})]
+        (is (set/subset? #{tip base} history))
+        (is (not (contains? history old))))
+      (let [blob (first (vals (sk/snapshot-files s base)))]
+        (k/dissoc s (sk/blob-key blob) {:sync? true})
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing blob"
+                              (sk/snapshot-lineage s #{base} #{base})))))))
+
+(deftest snapshot-lineage-refuses-a-truncated-parent-list
+  (let [s (store)]
+    (with-open [d (sk/konserve-directory s (cache) "main")]
+      (add-doc! d "first")
+      (add-doc! d "second"))
+    (let [tip (sk/branch-snapshot s "main")]
+      (is (seq (sk/snapshot-parents s tip)))
+      (k/update s (sk/snapshot-key tip) #(assoc % :parents []) {:sync? true})
+      (is (thrown? clojure.lang.ExceptionInfo (sk/snapshot-lineage s #{tip}))))))
+
 (deftest a-merge-keeps-both-lineages-reachable
   (testing "WHY :parents IS PLURAL. `merge-from!` brings another branch's
             history in, and a commit recording only the target's previous head
@@ -1962,6 +2050,7 @@
 
               (let [head (sc/snapshot-address main)
                     reachable (ancestors-of s head)]
+                (is (= reachable (sk/snapshot-lineage s #{head})))
                 (is (contains? reachable feature-head)
                     "the merged lineage must be an ancestor of the result")
                 ;; and the commit that took it in names BOTH, so the address covers both
