@@ -78,5 +78,6 @@ payloads, the three-reader preparation callback and cleanup on failures.
 Use `scriptum.checkpoints/collect!` under the exclusive owner. The private
 adapter does not participate in coordinated sweeps. The older
 `scriptum.yggdrasil` adapter interprets sweep arguments as deletion
-candidates under Yggdrasil 0.2.14. The retention guard in Yggdrasil 0.5.74
-must refuse that adapter. Never pass it a list of live snapshots directly.
+candidates under Yggdrasil 0.2.14. Scriptum refuses direct sweeps under the
+retention protocol, including 0.4.65 which predates the coordinated guard
+in 0.5.74. Unknown protocol declarations disable legacy collection.

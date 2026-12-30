@@ -1840,12 +1840,13 @@
                             sys)
                           sys (range 4))
               before (count (p/history sys))
-              report (p/gc-sweep! sys #{})]
-          (is (satisfies? p/Branchable report)
-              "the system, which is what yggdrasil 0.2.14 asks for — an earlier
-               version returned a report, the contract in yggdrasil's dev tree
-               but not in the release scriptum pins, so chaining threw")
-          (is (= :main (p/current-branch report)) "and it is chainable")
+              retention? (ns-resolve 'yggdrasil.types 'deleted-snapshot-ids)]
+          (if retention?
+            (is (thrown? clojure.lang.ExceptionInfo (p/gc-sweep! sys #{})))
+            (let [report (p/gc-sweep! sys #{})]
+              (is (satisfies? p/Branchable report)
+                  "Yggdrasil 0.2.14 returns the system")
+              (is (= :main (p/current-branch report)) "and it is chainable")))
           (is (= before (count (p/history sys)))
               "sweeping with no candidates must not destroy history")
           (is (= 4 (count (sc/search (get (:writers sys) "main") :all)))
