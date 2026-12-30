@@ -1608,11 +1608,13 @@
                                                           "collection.")
                                                      {:branch b :address a} e))))]))
                             pointers)
-         ;; Extras are hints from a holder that is not scriptum; one that has
-         ;; gone is skipped.
+         ;; External hints may have expired. Dedicated inventory entries
+         ;; must still be present and valid when building either mark.
          extra-files (into {} (keep (fn [a]
-                                      (when-let [m (k/get store (snapshot-key a) nil
-                                                          {:sync? true})]
+                                      (when-let [m (if (::collection store)
+                                                     (retained-snapshot store a)
+                                                     (k/get store (snapshot-key a) nil
+                                                            {:sync? true}))]
                                         [a (:files m)])))
                            extra-snapshots)
          files (merge branch-files extra-files)]

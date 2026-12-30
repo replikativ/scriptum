@@ -1,31 +1,21 @@
 (ns scriptum.checkpoints
-  "Exclusive local ownership of Scriptum snapshots. Use a fresh dedicated
-  file store. The host persists its enrollment UUID before creation and
-  retains it independently of the store path. All access goes through the
-  open owner. Close it before reopening in another process."
+  "Exclusive ownership of Scriptum snapshots over a dedicated Konserve
+  store and local Lucene workspace. Persist enrollment outside the store
+  before creation. Use only the owner and close it before reopening in
+  another process."
   (:require [clojure.java.io :as io]
             [konserve.core :as k]
             [konserve.store :as ks]
             [konserve.utils :as ku]
+            [scriptum.checkpoints.backend :as backend]
             [scriptum.core :as sc]
             [scriptum.konserve :as sk])
   (:import [java.io Closeable]
            [java.nio.channels FileChannel]
-           [java.nio.file Files LinkOption Path StandardOpenOption]
-           [java.nio.file.attribute BasicFileAttributes]))
+           [java.nio.file Files LinkOption StandardOpenOption]))
 
 (defn- refuse [reason]
   (throw (ex-info (str "scriptum checkpoint owner: " (name reason)) {:type reason})))
-
-(defn- directory-id [path]
-  (let [a (Files/readAttributes (.toPath (io/file path)) BasicFileAttributes
-                                (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))]
-    (when-not (and (.isDirectory a) (.fileKey a)) (refuse ::invalid-directory))
-    (str (.fileKey a))))
-
-(defn- force-directory! [^Path path]
-  (with-open [channel (FileChannel/open path (into-array [StandardOpenOption/READ]))]
-    (.force channel true)))
 
 ;; Some OS locks are per process and can be dropped by closing another
 ;; channel for the same file. Refuse a second JVM-local open before opening it.
@@ -43,25 +33,18 @@
         (catch Throwable e (.close ch) (throw e))))
     (catch Throwable e (swap! claims disj path) (throw e))))
 
-(defrecord ^:private Owner [store scope ^FileChannel channel busy]
+(defrecord ^:private Owner [store scope ^FileChannel channel busy dispose!]
   Closeable
   (close [_]
     (locking busy
       (when @busy (refuse ::reentrant-access))
-      (when (.isOpen channel)
-        (.close channel)
-        (swap! claims disj (:path scope))))))
+      (when (.isOpen channel) (dispose!)))))
 
 (defn- valid-name? [root]
   (and (string? root) (re-matches #"[A-Za-z0-9][A-Za-z0-9_-]{0,119}" root)))
 
-(defn- check-paths! [scope]
-  (let [{:keys [path cache store-key cache-key]} scope]
-    (when-not (and (= store-key (directory-id path)) (= cache-key (directory-id cache)))
-      (refuse ::replaced-directory))))
-
 (defn- read-stamp! [{:keys [store scope]}]
-  (check-paths! scope)
+  (backend/check-paths! scope)
   (let [{:keys [version owner] :as state}
         (k/get store sk/format-key nil {:sync? true})]
     (when-not (and (= sk/owned-format-version version) (= owner scope))
@@ -86,47 +69,40 @@
   (when-not (= before (read-stamp! owner)) (refuse ::changed-inventory))
   (k/assoc store sk/format-key after {:sync? true}))
 
-(defn- exclusive [{:keys [^FileChannel channel busy] :as owner} f]
-  (locking busy
-    (when-not (.isOpen channel) (refuse ::closed))
-    (when @busy (refuse ::reentrant-access))
-    (reset! busy true)
-    (try
-      (f (inventory! owner))
-      (finally (reset! busy false)))))
+(defn- exclusive
+  ([owner f] (exclusive owner :admin f))
+  ([{:keys [^FileChannel channel busy] :as owner} operation f]
+   (locking busy
+     (when-not (.isOpen channel) (refuse ::closed))
+     ;; Same-thread preparation can hold immutable before/after/target
+     ;; readers while writing a fresh generation. Never reenter a writer.
+     (let [outer @busy]
+       (when (and outer (not (and (= outer :read) (#{:read :write} operation))))
+         (refuse ::reentrant-access))
+       (reset! busy operation)
+       (try
+         (f (inventory! owner))
+         (finally (reset! busy outer)))))))
 
 (defn- tips [{:keys [canonical roots]}]
   (into #{canonical} (map :snapshot) (vals roots)))
 
 (defn- clean! [{:keys [scope]} attempt]
-  (check-paths! scope)
+  (backend/check-paths! scope)
   (let [cache (:cache scope)
         path (.toPath (io/file cache (str attempt)))]
     (when-not (and (sk/cleanup-detached-workspace! cache (str attempt))
                    (Files/notExists path (into-array [LinkOption/NOFOLLOW_LINKS])))
       (refuse ::cleanup-pending))
     ;; Order removal of the workspace before forgetting its name.
-    (force-directory! (.toPath (io/file cache)))))
-
-(defn- staging-cleaner []
-  ;; Older client profiles can still load the ordinary Scriptum namespaces.
-  ;; Refuse the dedicated layout before allocating any files under them.
-  (or (requiring-resolve 'konserve.filestore/cleanup-staging!)
-      (refuse ::unsupported-konserve)))
-
-(defn- reclaim-staging! [{:keys [store scope]}]
-  (check-paths! scope)
-  ;; A previous transition may have lost its reply after the atomic rename
-  ;; but before forcing the directory. Complete that barrier before cleanup.
-  (force-directory! (.toPath (io/file (:path scope))))
-  ((staging-cleaner) store {:exclusive? true :directory-id (:store-key scope)}))
+    (backend/force-directory! (.toPath (io/file cache)))))
 
 (defn- recover! [{:keys [store] :as owner} state]
   ;; There is no live writer once a new process has exclusive ownership.
   ;; An interrupted reservation carries only its base. A held generation
   ;; survives even if its caller never received the reply.
   (sk/snapshot-lineage store (tips state))
-  (reclaim-staging! owner)
+  (backend/reclaim-staging! owner)
   (doseq [[_ {:keys [attempt status]}] (:roots state) :when (= :writing status)]
     (clean! owner attempt))
   (let [held (into {} (filter #(= :held (:status (val %)))) (:roots state))]
@@ -139,7 +115,7 @@
   (let [{:keys [initializing] :as before} (read-stamp! owner)]
     (when-not (and (uuid? initializing) (empty? (:roots before)) (nil? (:canonical before)))
       (refuse ::not-initializing))
-    (reclaim-staging! owner)
+    (backend/reclaim-staging! owner)
     (clean! owner initializing)
     (let [writer (sc/begin-generation (assoc store ::sk/owner scope) (:cache scope)
                                       nil {:workspace-id (str initializing)})]
@@ -151,31 +127,24 @@
           (sc/release-generation! writer))
         (finally (sc/abort-generation! writer))))))
 
-(defn- connect! [{:keys [backend path id] :as config} enrollment mode documents]
-  (when-not (and (= :file backend) (string? path) (.isAbsolute (io/file path)) (uuid? id)
-                 (uuid? enrollment) (= #{:backend :path :id} (set (keys config)))
-                 (not (Files/isSymbolicLink (.toPath (io/file path)))))
-    (refuse ::unsupported-store))
-  (staging-cleaner)
-  (let [path (.getCanonicalPath (io/file path))
-        config (assoc config :path path)
-        cache (str path ".cache-" enrollment)
-        channel (acquire! path)]
+(defn- connect! [config enrollment mode documents]
+  (let [{:keys [config lock] :as plan} (backend/prepare config enrollment)
+        channel (acquire! lock)
+        connected (volatile! nil)
+        dispose! (fn []
+                   (try
+                     (when-let [store @connected]
+                       (ks/release-store config store {:sync? true}))
+                     (finally
+                       (.close channel)
+                       (swap! claims disj lock))))]
     (try
-      (when (= mode :create)
-        ;; Konserve's create-store checks for existence and then connects.
-        ;; Reserve both new directories with atomic fail-if-present instead.
-        (when-not (.mkdir (io/file path)) (refuse ::store-create-failed))
-        (when-not (.mkdir (io/file cache)) (refuse ::cache-create-failed))
-        (force-directory! (.getParent (.toPath (io/file path)))))
-      (let [scope {:id id :enrollment enrollment :path path :cache cache
-                   :store-key (directory-id path) :cache-key (directory-id cache)}
-            store (ks/connect-store config {:sync? true})
-            owner (->Owner store scope channel (atom false))]
-        (when-not (and (true? (get-in store [:config :sync-blob?]))
-                       (false? (get-in store [:config :in-place?])))
-          (refuse ::unsupported-store))
-        (when (= mode :create)
+      (let [create? (= mode :create)
+            scope (backend/provision! plan create?)
+            store (vreset! connected (backend/connect! plan create?))
+            owner (->Owner store scope channel (atom nil) dispose!)]
+        (backend/validate! store scope create?)
+        (when create?
           ;; Probe for absence so the first staged write cannot leave a
           ;; zero-length final file if the process dies before the rename.
           (k/update store sk/format-key
@@ -188,14 +157,17 @@
         (exclusive owner #(recover! owner %))
         owner)
       (catch Throwable e
-        (.close channel)
-        (swap! claims disj path)
+        (try (dispose!) (catch Throwable cleanup (.addSuppressed e cleanup)))
         (throw e)))))
 
 (defn create!
-  "Create a dedicated local file store with immutable canonical documents.
-  Supply {:backend :file :path ... :id UUID} and a fresh enrollment UUID.
-  Both directories must be new. This never converts an existing index."
+  "Create a dedicated Konserve store with immutable canonical documents.
+  File and LMDB configs use an absolute :path. Other backends require a
+  fresh, persistent absolute :workspace for local Lucene files. The host
+  must fence creation, all access and recovery across machines and prevent
+  delayed writes from older operations. See README for backend requirements.
+  Persist the store id and a fresh enrollment UUID before calling. This
+  never converts an existing index."
   [config enrollment documents]
   (connect! config enrollment :create documents))
 
@@ -216,22 +188,28 @@
   a lost reply requires an independent journal of never-reused names.
   Inventory alone grants no cleanup rights."
   [owner]
-  (exclusive owner #(select-keys % [:canonical :roots])))
+  (exclusive owner :read #(select-keys % [:canonical :roots])))
 
-(defn- require-tip! [state address]
-  (when-not (contains? (tips state) address) (refuse ::unheld-snapshot)))
+(defn- require-retained! [{:keys [store]} state address]
+  ;; A retained change may have only its :after tip directly held.
+  ;; Check the lineage only when :before is an indirect ancestor.
+  (let [held (tips state)]
+    (when-not (or (contains? held address)
+                  (and (uuid? address)
+                       (contains? (sk/snapshot-lineage store held) address)))
+      (refuse ::unheld-snapshot))))
 
 (defn- reserve! [owner state root address status]
   (when-not (valid-name? root) (refuse ::invalid-name))
   (when (contains? (:roots state) root) (refuse ::root-exists))
-  (require-tip! state address)
+  (require-retained! owner state address)
   (let [entry {:attempt (random-uuid) :status status :snapshot address}
         reserved (assoc-in state [:roots root] entry)]
     (persist! owner state reserved)
     reserved))
 
 (defn retain!
-  "Hold a protected tip under a fresh name. Return the attempt UUID for release."
+  "Hold a protected snapshot or ancestor under a fresh name. Return its release UUID."
   [owner root address]
   (exclusive owner #(get-in (reserve! owner % root address :held) [:roots root :attempt])))
 
@@ -247,11 +225,13 @@
                nil)))
 
 (defn with-snapshot
-  "Call f once on a scoped reader. Return plain data and do not retain the reader."
+  "Read a protected snapshot or ancestor. Readers may nest on the same
+  thread and prepare a fresh generation via write-at!. Return plain data
+  and do not retain the reader."
   [{:keys [store scope] :as owner} address f]
-  (exclusive owner
+  (exclusive owner :read
              (fn [state]
-               (require-tip! state address)
+               (require-retained! owner state address)
                (with-open [reader (sc/open-store-snapshot (assoc store ::sk/owner scope)
                                                           (:cache scope) address)]
                  (f reader)))))
@@ -262,7 +242,7 @@
   manage the writer lifecycle, escape the handle or reenter the owner.
   Inspect inventory after a failed call. Release only a proven attempt."
   [{:keys [store scope] :as owner} root base f]
-  (exclusive owner
+  (exclusive owner :write
              (fn [state]
                (let [reserved (reserve! owner state root base :writing)
                      attempt (get-in reserved [:roots root :attempt])
@@ -287,6 +267,6 @@
                  (refuse ::recovery-required))
                (let [roots (sk/snapshot-lineage store (tips state))
                      managed (assoc store ::sk/owner scope ::sk/collection state)]
-                 {:staging (reclaim-staging! owner)
+                 {:staging (backend/reclaim-staging! owner)
                   :store (sk/gc! managed (:id scope) (ku/now) roots)
                   :cache (sk/gc-cache! managed (:cache scope) roots)}))))

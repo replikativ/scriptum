@@ -72,7 +72,7 @@ jobs:
           name: Run tests
           command: clojure -M:test
       - run:
-          name: Verify dedicated file ownership and recovery
+          name: Verify checkpoint ownership and file recovery
           command: |
             clojure -X:deps prep :aliases '[:test :checkpoint-owner]'
             clojure -M:test:checkpoint-owner -d test -d integration/checkpoints

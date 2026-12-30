@@ -2,6 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is use-fixtures]]
             [konserve.core :as k]
+            [konserve.gc :as kgc]
             [konserve.store :as ks]
             [scriptum.checkpoints :as cp]
             [scriptum.core :as sc]
@@ -60,6 +61,65 @@
         (is (not (k/exists? (:store o) (sk/snapshot-key address) {:sync? true})))
         (is (= #{"base"} (docs o base)))))))
 
+(deftest a-held-descendant-protects-intermediate-versions
+  (let [[before after]
+        (with-open [o (create!)]
+          (let [a (:canonical (cp/inventory o))
+                b (cp/write-at! o "parent" a #(sc/add-doc % (doc "B")))
+                c (cp/write-at! o "child" (:snapshot b) #(sc/add-doc % (doc "C")))
+                sibling (cp/write-at! o "other" a #(sc/add-doc % (doc "sibling")))]
+            (cp/retain! o "change" (:snapshot c))
+            (doseq [[root item] [["parent" b] ["child" c] ["other" sibling]]]
+              (cp/release! o root (:attempt item)))
+            ;; A physically present but unreachable sibling confers no rights.
+            (is (= ::cp/unheld-snapshot (error #(docs o (:snapshot sibling)))))
+            (is (= ::cp/unheld-snapshot (error #(cp/retain! o "bad" (:snapshot sibling)))))
+            (is (= ::cp/unheld-snapshot (error #(cp/write-at! o "bad" (:snapshot sibling) identity))))
+            (cp/collect! o)
+            [(:snapshot b) (:snapshot c)]))]
+    (with-open [o (open!)]
+      (with-redefs [sk/snapshot-lineage (fn [& _] (throw (AssertionError. "direct tip walked history")))]
+        (is (= #{"base" "B" "C"} (docs o after))))
+      (is (= #{"base" "B"} (docs o before)))
+      (let [other (cp/write-at! o "retry" before #(sc/add-doc % (doc "D")))]
+        (is (= #{"base" "B" "D"} (docs o (:snapshot other)))))
+      (is (uuid? (cp/retain! o "before" before)))
+      (cp/release! o "change" (get-in (cp/inventory o) [:roots "change" :attempt]))
+      (is (= ::cp/unheld-snapshot (error #(docs o after))))
+      (is (= #{"base" "B"} (docs o before))))))
+
+(deftest prepare-under-nested-readers
+  (with-open [o (create!)]
+    (let [a (:canonical (cp/inventory o))
+          b (:snapshot (cp/write-at! o "source" a #(sc/add-doc % (doc "B"))))
+          c (:snapshot (cp/write-at! o "target" a #(sc/add-doc % (doc "C"))))
+          attempt (get-in (cp/inventory o) [:roots "source" :attempt])
+          nested #(cp/with-snapshot o %1 (fn [_] (%2)))
+          blocked (fn []
+                    (doseq [f [#(cp/release! o "source" attempt)
+                               #(cp/retain! o "bad" a)
+                               #(cp/collect! o)
+                               #(.close o)]]
+                      (is (= ::cp/reentrant-access (error f)))))
+          prepare (fn [writer]
+                    (blocked)
+                    (is (= ::cp/reentrant-access (error #(docs o a))))
+                    (is (= ::cp/reentrant-access (error #(cp/write-at! o "bad" c identity))))
+                    (sc/add-doc writer (doc "D"))
+                    :ok)
+          write #(cp/write-at! o "merged" c prepare)
+          result (nested a (fn [] (nested b (fn [] (nested c write)))))]
+      (is (= :ok (:result result)))
+      (is (= #{"base" "C" "D"} (docs o (:snapshot result))))
+      (nested a (fn []
+                  (let [fail (fn [_] (throw (ex-info "failed" {:type ::failed})))]
+                    (is (= ::failed (error #(cp/write-at! o "failed" c fail))))
+                    (is (= ::failed (error #(cp/with-snapshot o c fail)))))
+                  (blocked)
+                  (is (= #{"base" "B"} (docs o b)))))
+      (cp/release! o "failed" (get-in (cp/inventory o) [:roots "failed" :attempt]))
+      (is (map? (cp/collect! o))))))
+
 (deftest legacy-access-and-identity
   (let [base (with-open [o (create!)] (:canonical (cp/inventory o)))
         store (ks/connect-store *config* {:sync? true})
@@ -73,6 +133,8 @@
     (is (= ::cp/not-initializing (error #(cp/resume-creation! *config* *token* []))))
     (is (thrown? Exception (cp/open! *config* (random-uuid))))
     (is (= ::cp/wrong-store (error #(cp/open! (assoc *config* :id (random-uuid)) *token*))))
+    (is (= ::cp/wrong-store (error #(cp/open! (assoc *config* :backend :lmdb) *token*))))
+    (is (not (.exists (io/file (:path *config*) "data.mdb"))))
     (is (= before (k/get store sk/format-key nil {:sync? true})))
     (with-open [o (open!)]
       (is (= #{"base"} (docs o base))))))
@@ -156,6 +218,22 @@
   (is (= ::cp/wrong-store (error #(cp/resume-creation! *config* *token* []))))
   (is (= ::cp/store-create-failed (error create!))))
 
+(deftest collection-requires-retained-snapshots-on-reread
+  (with-open [o (create!)]
+    (let [key (sk/snapshot-key (:canonical (cp/inventory o)))
+          read-key k/get]
+      (doseq [bad [nil {:files {}}]]
+        (let [reads (atom 0)
+              swept? (atom false)]
+          (with-redefs [k/get (fn [store k & args]
+                                (if (and (= key k) (= 2 (swap! reads inc)))
+                                  bad
+                                  (apply read-key store k args)))
+                        kgc/sweep! (fn [& _] (reset! swept? true))]
+            (is (thrown? clojure.lang.ExceptionInfo (cp/collect! o)))
+            (is (= 2 @reads))
+            (is (false? @swept?))))))))
+
 (deftest managed-upload-failure-stays-inside-the-owner
   (with-open [o (create!)]
     (let [base (:canonical (cp/inventory o))
@@ -194,3 +272,69 @@
     (with-open [o (open!)]
       (is (not (.exists file)))
       (is (= #{"base"} (docs o canonical))))))
+
+(deftest generic-store-keeps-backend-options-out-of-the-inventory
+  ;; A registry-backed memory store exercises the generic dispatch and
+  ;; independent workspace. Only the lifetime of this JVM is claimed.
+  (let [cfg {:backend :memory :id (random-uuid)
+             :workspace (str (:path *config*) "-workspace")
+             :application-option "host-only"}
+        backend (dissoc cfg :workspace)
+        releases (atom 0)
+        release ks/release-store]
+    (try
+      (with-redefs [ks/release-store (fn [config store opts]
+                                       (is (= backend config))
+                                       (swap! releases inc)
+                                       (release config store opts))]
+        (let [{:keys [snapshot attempt]}
+              (with-open [o (cp/create! cfg *token* [(doc "base")])]
+                (let [base (:canonical (cp/inventory o))
+                      stamp (k/get (:store o) sk/format-key nil {:sync? true})]
+                  (is (= #{:backend :cache :cache-key :id :enrollment}
+                         (set (keys (:owner stamp)))))
+                  (is (= :memory (get-in stamp [:owner :backend])))
+                  (is (= ::cp/already-open (error #(cp/open! cfg *token*))))
+                  (cp/write-at! o "branch" base #(sc/add-doc % (doc "private")))))]
+          (is (= 1 @releases))
+          (is (= ::cp/wrong-store (error #(cp/open! cfg (random-uuid)))))
+          (is (= 2 @releases) "failed admission must release the connection")
+          (with-open [o (cp/open! cfg *token*)]
+            (let [base (:canonical (cp/inventory o))]
+              (is (nil? (:staging (cp/collect! o))))
+              (is (= #{"base"} (docs o base)))
+              (is (= #{"base" "private"} (docs o snapshot)))
+              (cp/release! o "branch" attempt)
+              (Thread/sleep 10)
+              (cp/collect! o)
+              (is (not (k/exists? (:store o) (sk/snapshot-key snapshot) {:sync? true})))
+              (is (empty? (:roots (cp/inventory o))))))
+          (is (= 3 @releases))))
+      (finally (ks/delete-store backend {:sync? true})))))
+
+(deftest generic-admission-verifies-the-empty-keyspace
+  (let [cfg {:backend :memory :id (random-uuid)}
+        store (ks/create-store cfg {:sync? true})]
+    (try
+      (k/assoc store :untouched 42 {:sync? true})
+      ;; A backend's existence check may see only its own marker.
+      (with-redefs [ks/store-exists? (constantly false)
+                    ks/create-store (constantly store)]
+        (doseq [[suffix enumerate] [["nonempty" k/keys] ["unknown" (constantly nil)]]]
+          (let [config (assoc cfg :workspace (str (:path *config*) suffix))]
+            (with-redefs [k/keys enumerate]
+              (is (= ::cp/store-create-failed
+                     (error #(with-open [_ (cp/create! config *token* [])] nil)))))
+            (is (nil? (k/get store sk/format-key nil {:sync? true})))
+            (is (= 42 (k/get store :untouched nil {:sync? true}))))))
+      (finally (ks/delete-store cfg {:sync? true})))))
+
+(deftest refuse-unsafe-configurations
+  (doseq [cfg [(assoc *config* :flags 0)
+               (assoc *config* :backend :lmdb :flags 0)
+               (assoc *config* :config {:sync-blob? false})
+               {:backend :tiered :id (random-uuid) :workspace (:path *config*)
+                :write-policy :write-behind}
+               {:backend :memory :id (random-uuid)}]]
+    (is (= ::cp/unsupported-store (error #(cp/create! cfg *token* [])))))
+  (is (not (.exists (io/file (:path *config*))))))
