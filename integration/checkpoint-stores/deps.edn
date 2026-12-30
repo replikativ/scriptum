@@ -1,0 +1,9 @@
+{:paths ["."]
+ :deps {org.replikativ/scriptum {:local/root "../.."}}
+ :aliases {:lmdb {:extra-deps {org.replikativ/konserve-lmdb {:mvn/version "0.1.19"}}}
+           :h2 {:extra-deps {org.replikativ/konserve-jdbc {:mvn/version "0.2.105"}
+                             com.h2database/h2 {:mvn/version "2.1.214"}}}
+           :probe {:jvm-opts ["-XX:ActiveProcessorCount=2" "-Xmx768m"
+                              "--add-modules=jdk.incubator.vector"
+                              "--enable-native-access=ALL-UNNAMED"]
+                   :main-opts ["-m" "probe"]}}}

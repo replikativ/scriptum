@@ -71,6 +71,11 @@ jobs:
       - run:
           name: Run tests
           command: clojure -M:test
+      - run:
+          name: Verify checkpoint ownership and file recovery
+          command: |
+            clojure -M:test:checkpoint-owner -d integration/checkpoints
+            bash scripts/checkpoint-recovery.sh
 
   backward-compatibility:
     executor: clojure-java22

@@ -293,6 +293,11 @@
       every ancestor as well as every segment."
   3)
 
+(def owned-format-version
+  "Dedicated checkpoint stores keep their root inventory in the format
+  record. Older collectors must reject these stores before sweeping."
+  4)
+
 (def branches-key
   "Where the branch registry lives: a set of branch names."
   [:scriptum :branches])
@@ -344,8 +349,15 @@
   Costs one key read per Directory open, next to the one `register-branch!`
   already does — nothing on the `listAll` path. Returns the store's version."
   [store]
-  (let [v (:version (k/get store format-key nil {:sync? true}))]
+  (let [{:keys [version owner]} (k/get store format-key nil {:sync? true})
+        v version]
     (cond
+      (or (and (= v owned-format-version) owner) (::owner store))
+      (if (and (= v owned-format-version) owner (= owner (::owner store)))
+        v
+        (throw (ex-info "scriptum: access requires the checkpoint owner"
+                        {:type ::owner-required})))
+
       (= v format-version) v
 
       (some? v)
@@ -709,6 +721,28 @@
   dozen or so there is nothing left to hide."
   (max 4 (min 16 (+ 2 (.availableProcessors (Runtime/getRuntime))))))
 
+(defn- store-snapshot! [store address snapshot]
+  (let [key (snapshot-key address)]
+    (if (::owner store)
+      ;; On the local file backend an update probes for absence first.
+      ;; An unconditional overwrite can create an empty final file before
+      ;; staging its first value, visible after a process crash.
+      (k/update store key (fn [old]
+                            (when (and (some? old) (not= old snapshot))
+                              (throw (ex-info "scriptum: conflicting snapshot"
+                                              {:address address})))
+                            snapshot)
+                {:sync? true})
+      (k/assoc store key snapshot {:sync? true}))))
+
+(defn- run-batch [store f batch]
+  ;; pmap can throw from one result while sibling uploads or cache writes
+  ;; still run. A local checkpoint owner must drain all I/O before it can
+  ;; release the workspace, collect or hand off its process lock.
+  (if (::owner store)
+    (mapv f batch)
+    (doall (pmap f batch))))
+
 (def reserved-branch-names
   "Branch names that would collide with the cache's own layout.
 
@@ -928,8 +962,7 @@
                        ;; Values then pointer: the snapshot must exist before
                        ;; anything names it. Being content-addressed, rewriting
                        ;; an identical snapshot is harmless.
-                       (k/assoc store (snapshot-key address)
-                                {:files files :parents parents} {:sync? true})
+                       (store-snapshot! store address {:files files :parents parents})
                        ;; A detached generation stops here. Its embedder makes
                        ;; `address` visible by placing it in its own immutable
                        ;; root; Scriptum must not introduce another mutable
@@ -1125,7 +1158,7 @@
                    [n address]))
                ;; Partitioned rather than handed to `pmap` whole: that bounds the
                ;; number in flight, which `pmap` does not.
-               pairs (try (doall (mapcat #(doall (pmap upload %))
+               pairs (try (doall (mapcat #(run-batch store upload %)
                                          (partition-all blob-upload-parallelism fresh)))
                           (catch Throwable t
                             (close-guard!)
@@ -1534,6 +1567,13 @@
   them, leaving a snapshot whitelisted whose blobs had already been swept."
   ([store] (reachable store nil))
   ([store extra-snapshots]
+   ;; Direct mark calls bypass ensure-format!. An owner must supply the
+   ;; same inventory it validated before computing the retained lineage.
+   (let [stamp (k/get store format-key nil {:sync? true})]
+     (when (and (or (= owned-format-version (:version stamp)) (::collection store))
+                (not= stamp (::collection store)))
+       (throw (ex-info "scriptum: collection requires the checkpoint owner"
+                       {:type ::owner-required}))))
    (let [;; THE KEYSPACE, NOT JUST THE REGISTRY. A manifest the registry does not
          ;; name is drift, and drift means the branch is real while the root that
          ;; protects it is missing — so marking from the registry alone treats a
@@ -1568,11 +1608,13 @@
                                                           "collection.")
                                                      {:branch b :address a} e))))]))
                             pointers)
-         ;; Extras are hints from a holder that is not scriptum; one that has
-         ;; gone is skipped.
+         ;; External hints may have expired. Dedicated inventory entries
+         ;; must still be present and valid when building either mark.
          extra-files (into {} (keep (fn [a]
-                                      (when-let [m (k/get store (snapshot-key a) nil
-                                                          {:sync? true})]
+                                      (when-let [m (if (::collection store)
+                                                     (retained-snapshot store a)
+                                                     (k/get store (snapshot-key a) nil
+                                                            {:sync? true}))]
                                         [a (:files m)])))
                            extra-snapshots)
          files (merge branch-files extra-files)]
@@ -1839,10 +1881,11 @@
          fetched   (->> capped
                         (partition-all blob-upload-parallelism)
                         (mapcat (fn [batch]
-                                  (doall (pmap (fn [[n address]]
-                                                 (link-into-view! store cache branch n address)
-                                                 1)
-                                               batch))))
+                                  (run-batch store
+                                             (fn [[n address]]
+                                               (link-into-view! store cache branch n address)
+                                               1)
+                                             batch)))
                         (reduce + 0))]
      {:fetched fetched
       :budget-left (when budget (max 0 (- (long budget) fetched)))

@@ -617,6 +617,106 @@ complete list of held tips and boundaries before dropping a private branch.
 Recover that list before allowing collection on restart. The helper records
 no pins. Scriptum's legacy Yggdrasil adapter does not coordinate this walk.
 
+### Dedicated checkpoint stores
+
+`scriptum.checkpoints` holds an immutable seed and private snapshots in a
+dedicated Konserve store. Lucene uses a local workspace on a filesystem
+supporting exclusive file locks, stable file identity, atomic replacement
+and directory sync. Choose a fresh namespace. Save its configuration,
+including a new UUID `:id`, and a separate fresh UUID `enrollment` outside
+the store before calling `create!`.
+
+- For `:backend :file` or `:backend :lmdb`, supply a new absolute `:path`
+  under an existing private directory. Scriptum reserves it with an atomic
+  directory creation and creates a sibling workspace and lock. LMDB accepts
+  an optional `:map-size`. Install Konserve LMDB and require
+  `konserve-lmdb.store` to register it. No other options are accepted for
+  these two backends. Only the file backend requires Konserve's
+  `konserve.filestore/cleanup-staging!`, checked before file creation.
+- For another single Konserve backend, add a new absolute `:workspace`
+  under an existing private directory. Scriptum uses that directory and a
+  sibling lock locally and passes the remaining configuration to Konserve.
+  The inventory records the backend, identities and local paths. Connection
+  settings stay outside the inventory. See the host requirements below.
+
+```clojure
+(require '[scriptum.checkpoints :as cp]
+         '[scriptum.core :as sc])
+
+(with-open [owner (cp/create! config enrollment [{:body "base"}])]
+  (let [base (:canonical (cp/inventory owner))
+        {:keys [snapshot attempt]}
+        (cp/write-at! owner "work" base
+                      (fn [writer] (sc/add-doc writer {:body "private"}) :done))]
+    (cp/retain! owner "review" snapshot)
+    (cp/release! owner "work" attempt)))
+
+(with-open [owner (cp/open! config enrollment)]
+  (let [{:keys [snapshot attempt]} (get-in (cp/inventory owner) [:roots "review"])]
+    (cp/with-snapshot owner snapshot #(sc/search-store-snapshot % :all))
+    (cp/release! owner "review" attempt)
+    (cp/collect! owner)))
+```
+
+Use one owner for all access. It serializes reads, writes, ownership changes
+and collection. Use only synchronous document operations inside callbacks.
+Return plain data and leave handle cleanup to the owner. A reader may
+open nested readers on the same thread and call `write-at!` while reading.
+Writers cannot reenter the owner. Close, retain, release and collection
+are forbidden inside callbacks.
+Inventory describes what exists. To establish authority after a lost reply,
+journal never-reused names independently before dispatch. Release only a
+proven root with its matching attempt UUID. A definite name collision grants
+no cleanup rights. Preserve the original store, workspace and lock file
+through recovery. Recreating the workspace at the same path loses its
+directory identity and prevents reopening. Do not share the store with another
+index or collector. Dedicated stores use format 4. Ordinary stores stay
+on format 3 and cannot be converted in place.
+
+**Host requirements for other Konserve backends.** Enforce exclusive
+access across machines, including creation, recovery and collection.
+Provide an authoritative fresh namespace. Scriptum checks that the store
+does not exist and verifies an empty key listing before writing the first
+stamp. The local lock cannot exclude another host. Use an associative
+store with a stable Konserve store ID, synchronous binary transfers, atomic
+durable per-key updates, strongly consistent reads and complete key
+enumeration. The host must handle abandoned uploads and ensure that old
+writes cannot land after a timeout or restart. The inventory has no
+distributed compare-and-set. Tiered stores and custom `:flags` are refused.
+The memory backend is useful for tests within one JVM only.
+
+The owner reads the full inventory on each operation. Each ownership
+transition rewrites it. Reopen and collection additionally walk retained
+history and check every distinct blob key. Read, retain or edit any ancestor
+of a protected tip. Indirect access walks retained history, while direct tip
+access skips that walk. Uploads are synchronous. Konserve
+LMDB 0.1.19 buffers a full segment during upload. Size the heap accordingly.
+
+On restart, `open!` checks the enrollment, directory identities and retained
+histories before reclaiming abandoned file-store staging files. It cleans interrupted
+workspaces before dropping their reservations.
+A durable hold survives a lost reply. Check `inventory` before retrying a failed
+operation. If creation was interrupted after recording the enrollment but before
+committing the seed, `resume-creation!` accepts the original arguments. If no
+record was written, quarantine the paths and start at a new location.
+
+This API provides no canonical publication or coordinated Yggdrasil collection.
+The file backend requires Konserve 0.9.428 or later for staging cleanup.
+After compiling Java, run the ordinary tests, checkpoint tests and forced
+process exits on Linux.
+
+```sh
+clojure -M:test
+clojure -M:test:checkpoint-owner -d integration/checkpoints
+bash scripts/checkpoint-recovery.sh
+```
+
+The [backend probes](integration/checkpoint-stores/) exercise LMDB and
+Konserve JDBC on embedded H2 in separate JVMs. From that directory run
+`bash run.sh lmdb` or `bash run.sh h2`. These probes cover process exit
+with a surviving workspace. Network partitions and power loss remain
+untested.
+
 ### Limits worth knowing
 
 - **One writer per branch**, in one JVM. The write lock lives in the local
