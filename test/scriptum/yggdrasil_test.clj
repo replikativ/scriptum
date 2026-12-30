@@ -60,8 +60,20 @@
 ;; ============================================================
 
 (deftest ^:compliance full-compliance-suite
-  (testing "scriptum passes yggdrasil compliance suite"
-    (compliance/run-compliance-tests (make-fixture))))
+  (let [fixture (make-fixture)]
+    (if (ns-resolve 'yggdrasil.protocols 'require-retaining-sweep!)
+      ;; The ordinary adapter implements the original deletion-list API.
+      ;; Under the newer protocol the coordinator MUST reject it. Exercise
+      ;; every other compliance test, including those after the sweep test.
+      (doseq [[_ tests] compliance/all-tests
+              check tests]
+        (if (= check compliance/test-gc-sweep)
+          (testing "legacy collection cannot accept a retention list"
+            (is (= ::p/unknown-sweep-contract
+                   (try (check fixture) :accepted
+                        (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))
+          (check fixture)))
+      (compliance/run-compliance-tests fixture))))
 
 ;; ============================================================
 ;; Individual test groups (for targeted debugging)

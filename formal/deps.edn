@@ -1,0 +1,4 @@
+{:paths ["src"]
+ :deps {org.replikativ/ansatz {:mvn/version "0.2.686"}}
+ :aliases {:check {:jvm-opts ["-Xss16m" "-Xmx768m"]
+                   :main-opts ["-e" "(require 'scriptum.ownership)"]}}}

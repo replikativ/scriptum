@@ -49,6 +49,15 @@
               "--enable-native-access=ALL-UNNAMED"]
    :main-opts ["-m" "cognitect.test-runner"]}
 
+  ;; The ordinary adapter stays loadable on the older protocol release.
+  :private-worlds
+  {:override-deps {org.replikativ/yggdrasil {:mvn/version "0.5.74"}}}
+
+  :ownership-model
+  {:extra-paths ["formal/src" "formal/test"]
+   :extra-deps {org.replikativ/ansatz {:mvn/version "0.2.686"}}
+   :jvm-opts ["-Xss16m"]}
+
   :checkpoint-owner
   {:extra-paths ["integration/checkpoints"]}
 

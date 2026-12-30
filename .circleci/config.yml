@@ -76,6 +76,12 @@ jobs:
           command: |
             clojure -M:test:checkpoint-owner -d integration/checkpoints
             bash scripts/checkpoint-recovery.sh
+      - run:
+          name: Verify ownership model and restore private Spindel reviews
+          command: |
+            clojure -M:test:private-worlds:ownership-model -d formal/test -d test
+            bash integration/checkpoint-stores/worlds.sh file
+            bash integration/checkpoint-stores/worlds.sh h2
 
   backward-compatibility:
     executor: clojure-java22

@@ -51,12 +51,23 @@
       (refuse ::wrong-store))
     state))
 
+(defn- valid-claim? [{:keys [claim status snapshot] :as entry}]
+  ;; Entries from 0.1.37 and direct callers carry no adapter authority.
+  (or (not (contains? entry :claim))
+      (and (uuid? (:authority claim))
+           (uuid? (:base claim))
+           (case (:operation claim)
+             :retain (and (= :held status) (= snapshot (:base claim)))
+             :write (or (= :held status) (= snapshot (:base claim)))
+             false))))
+
 (defn- inventory! [owner]
   (let [{:keys [canonical roots initializing] :as state} (read-stamp! owner)]
     (when initializing (refuse ::partial-creation))
     (when-not (and (uuid? canonical) (map? roots)
-                   (every? (fn [[root {:keys [attempt status snapshot]}]]
-                             (and (valid-name? root) (uuid? attempt) (uuid? snapshot)
+                   (every? (fn [[root {:keys [attempt status snapshot] :as entry}]]
+                             (and (valid-name? root) (valid-claim? entry)
+                                  (uuid? attempt) (uuid? snapshot)
                                   (#{:writing :held} status)))
                            roots)
                    (= (count roots) (count (set (map :attempt (vals roots))))))
@@ -197,21 +208,41 @@
     (when-not (or (contains? held address)
                   (and (uuid? address)
                        (contains? (sk/snapshot-lineage store held) address)))
-      (refuse ::unheld-snapshot))))
+      (throw (ex-info "Snapshot is outside the protected history"
+                      {:type ::unheld-snapshot :address address})))))
 
-(defn- reserve! [owner state root address status]
+(defn includes?
+  "Does the retained head descend from address, including equality?
+  Check only the head's history for inclusion. An unretained operand
+  or missing history is an error, never evidence of divergence."
+  [{:keys [store] :as owner} head address]
+  (exclusive owner :read
+             (fn [state]
+               (require-retained! owner state head)
+               (let [history (sk/snapshot-lineage store #{head})]
+                 (if (contains? history address)
+                   true
+                   (do (require-retained! owner state address)
+                       (sk/snapshot-lineage store #{address})
+                       false))))))
+
+(defn- reserve! [owner state root address status authority]
+  (when-not (or (nil? authority) (uuid? authority)) (refuse ::invalid-authority))
   (when-not (valid-name? root) (refuse ::invalid-name))
   (when (contains? (:roots state) root) (refuse ::root-exists))
   (require-retained! owner state address)
-  (let [entry {:attempt (random-uuid) :status status :snapshot address}
+  (let [entry (cond-> {:attempt (random-uuid) :status status :snapshot address}
+                authority (assoc :claim {:authority authority :base address
+                                         :operation (if (= :writing status) :write :retain)}))
         reserved (assoc-in state [:roots root] entry)]
     (persist! owner state reserved)
     reserved))
 
 (defn retain!
   "Hold a protected snapshot or ancestor under a fresh name. Return its release UUID."
-  [owner root address]
-  (exclusive owner #(get-in (reserve! owner % root address :held) [:roots root :attempt])))
+  ([owner root address] (retain! owner root address nil))
+  ([owner root address authority]
+   (exclusive owner #(get-in (reserve! owner % root address :held authority) [:roots root :attempt]))))
 
 (defn release!
   "Release a matching attempt. A stale release cannot drop a reused name."
@@ -223,6 +254,23 @@
                  (when (= :writing (:status entry)) (clean! owner attempt))
                  (persist! owner state (update state :roots dissoc root)))
                nil)))
+
+(defn release-owned!
+  "Release a batch of never-reused names issued under a host authority.
+  The caller must prove that use has ended. Reject mixed ownership before
+  any cleanup. Absence is harmless after a lost release reply."
+  [owner authority names]
+  (when-not (uuid? authority) (refuse ::invalid-authority))
+  (exclusive owner
+             (fn [{:keys [roots] :as state}]
+               (let [entries (select-keys roots names)]
+                 (when-not (every? #(= authority (get-in % [:claim :authority])) (vals entries))
+                   (refuse ::foreign-root))
+                 (when (seq entries)
+                   (doseq [{:keys [attempt status]} (vals entries) :when (= :writing status)]
+                     (clean! owner attempt))
+                   (persist! owner state (update state :roots #(reduce dissoc % (keys entries)))))
+                 nil))))
 
 (defn with-snapshot
   "Read a protected snapshot or ancestor. Readers may nest on the same
@@ -241,22 +289,23 @@
   performs synchronous document edits and returns plain data. It must not
   manage the writer lifecycle, escape the handle or reenter the owner.
   Inspect inventory after a failed call. Release only a proven attempt."
-  [{:keys [store scope] :as owner} root base f]
-  (exclusive owner :write
-             (fn [state]
-               (let [reserved (reserve! owner state root base :writing)
-                     attempt (get-in reserved [:roots root :attempt])
-                     writer (sc/begin-generation (assoc store ::sk/owner scope) (:cache scope)
-                                                 base {:workspace-id (str attempt)})]
-                 (try
-                   (let [result (f writer)
-                         address (sc/seal-generation! writer)
-                         held {:attempt attempt :status :held :snapshot address}]
-                     (clean! owner attempt)
-                     (persist! owner reserved (assoc-in reserved [:roots root] held))
-                     (sc/release-generation! writer)
-                     (assoc held :result result))
-                   (finally (sc/abort-generation! writer)))))))
+  ([owner root base f] (write-at! owner root base nil f))
+  ([{:keys [store scope] :as owner} root base authority f]
+   (exclusive owner :write
+              (fn [state]
+                (let [reserved (reserve! owner state root base :writing authority)
+                      attempt (get-in reserved [:roots root :attempt])
+                      writer (sc/begin-generation (assoc store ::sk/owner scope) (:cache scope)
+                                                  base {:workspace-id (str attempt)})]
+                  (try
+                    (let [result (f writer)
+                          address (sc/seal-generation! writer)
+                          held (assoc (get-in reserved [:roots root]) :status :held :snapshot address)]
+                      (clean! owner attempt)
+                      (persist! owner reserved (assoc-in reserved [:roots root] held))
+                      (sc/release-generation! writer)
+                      (assoc held :result result))
+                    (finally (sc/abort-generation! writer))))))))
 
 (defn collect!
   "Collect only after validating every live history under exclusive ownership."
