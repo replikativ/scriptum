@@ -49,6 +49,14 @@
               "--enable-native-access=ALL-UNNAMED"]
    :main-opts ["-m" "cognitect.test-runner"]}
 
+  ;; Draft integration only. Move to the released Maven version before
+  ;; enabling dedicated ownership for published consumers.
+  :checkpoint-owner
+  {:extra-paths ["integration/checkpoints"]
+   :override-deps {org.replikativ/konserve {:git/url "https://github.com/replikativ/konserve.git"
+                                             :git/sha "1eb8d1720d25d79b50b144e058c2686fbac6ffa3"}
+                   org.replikativ/hasch {:mvn/version "0.4.105"}}}
+
   ;; Lucene's own Directory conformance suite. `BaseDirectoryTestCase` is what
   ;; MMapDirectory is held to; running scriptum's Directories against it is how
   ;; we know they are Directories and not merely enough of one for the code path

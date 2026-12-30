@@ -617,6 +617,72 @@ complete list of held tips and boundaries before dropping a private branch.
 Recover that list before allowing collection on restart. The helper records
 no pins. Scriptum's legacy Yggdrasil adapter does not coordinate this walk.
 
+### Dedicated checkpoint stores
+
+`scriptum.checkpoints` provides an opt-in local index with one immutable
+seed and durable private snapshots. It accepts a fresh Konserve file store
+on a filesystem supporting exclusive file locks, stable file identity,
+atomic replacement and directory sync. Its config must contain exactly
+`:backend :file`, a new absolute `:path` under an existing private directory,
+and a persistent UUID `:id`. Save those values and a second fresh UUID
+`enrollment` outside the store before calling `create!`.
+
+```clojure
+(require '[scriptum.checkpoints :as cp]
+         '[scriptum.core :as sc])
+
+(with-open [owner (cp/create! config enrollment [{:body "base"}])]
+  (let [base (:canonical (cp/inventory owner))
+        {:keys [snapshot attempt]}
+        (cp/write-at! owner "work" base
+                      (fn [writer] (sc/add-doc writer {:body "private"}) :done))]
+    (cp/retain! owner "review" snapshot)
+    (cp/release! owner "work" attempt)))
+
+(with-open [owner (cp/open! config enrollment)]
+  (let [{:keys [snapshot attempt]} (get-in (cp/inventory owner) [:roots "review"])]
+    (cp/with-snapshot owner snapshot #(sc/search-store-snapshot % :all))
+    (cp/release! owner "review" attempt)
+    (cp/collect! owner)))
+```
+
+Use one owner for all access. It serializes reads, writes, ownership changes
+and collection. Use only synchronous document operations inside callbacks.
+Return plain data, leave handle cleanup to the owner and avoid reentry.
+Inventory describes what exists. To establish authority after a lost reply,
+journal never-reused names independently before dispatch. Release only a
+proven root with its matching attempt UUID. A definite name collision grants
+no cleanup rights. Do not move, remove or replace the store,
+its adjacent cache or its lock file. Do not share the store with another
+index or collector. Dedicated stores use format 4. Ordinary stores stay
+on format 3 and cannot be converted in place. The dedicated API refuses
+Konserve versions without `konserve.filestore/cleanup-staging!` before
+creating any files.
+
+The owner reads the full inventory on each operation. Each ownership
+transition rewrites it. Reopen and collection additionally walk retained
+history and check every distinct blob key. Local uploads are synchronous.
+
+On restart, `open!` checks the enrollment, directory identities and retained
+histories before reclaiming abandoned staging files. It cleans interrupted
+workspaces before dropping their reservations.
+A durable hold survives a lost reply. Check `inventory` before retrying a failed
+operation. If creation was interrupted after recording the enrollment but before
+committing the seed, `resume-creation!` accepts the original arguments. If no
+record was written, quarantine the paths and start at a new location.
+
+This API provides no canonical publication or coordinated Yggdrasil collection.
+The integration profile pins the staging cleanup implementation under review.
+After compiling Java, run these checks on Linux to exercise both dependency
+profiles and recovery across forced process exits.
+
+```sh
+clojure -M:test
+clojure -X:deps prep :aliases '[:test :checkpoint-owner]'
+clojure -M:test:checkpoint-owner -d test -d integration/checkpoints
+bash scripts/checkpoint-recovery.sh
+```
+
 ### Limits worth knowing
 
 - **One writer per branch**, in one JVM. The write lock lives in the local

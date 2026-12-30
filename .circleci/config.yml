@@ -71,6 +71,12 @@ jobs:
       - run:
           name: Run tests
           command: clojure -M:test
+      - run:
+          name: Verify dedicated file ownership and recovery
+          command: |
+            clojure -X:deps prep :aliases '[:test :checkpoint-owner]'
+            clojure -M:test:checkpoint-owner -d test -d integration/checkpoints
+            bash scripts/checkpoint-recovery.sh
 
   backward-compatibility:
     executor: clojure-java22
