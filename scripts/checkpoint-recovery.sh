@@ -4,7 +4,7 @@ set -eu
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
 worker() {
-  nice -n 15 clojure -Srepro -J-Xmx1g -J-XX:ActiveProcessorCount=2 -J-XX:TieredStopAtLevel=1 -J--enable-native-access=ALL-UNNAMED -M:checkpoint-owner scripts/checkpoint_recovery.clj "$dir" "$1"
+  nice -n 15 clojure -Srepro -J-Xmx1g -J-XX:ActiveProcessorCount=2 -J-XX:TieredStopAtLevel=1 -J--enable-native-access=ALL-UNNAMED -M scripts/checkpoint_recovery.clj "$dir" "$1"
 }
 for step in seed resume reserve edit stream snapshot seal hold transfer release collect verify; do
   code=0

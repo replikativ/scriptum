@@ -701,14 +701,13 @@ committing the seed, `resume-creation!` accepts the original arguments. If no
 record was written, quarantine the paths and start at a new location.
 
 This API provides no canonical publication or coordinated Yggdrasil collection.
-The integration profile pins the staging cleanup implementation under review.
-After compiling Java, run these checks on Linux to exercise both dependency
-profiles and recovery across forced process exits.
+The file backend requires Konserve 0.9.428 or later for staging cleanup.
+After compiling Java, run the ordinary tests, checkpoint tests and forced
+process exits on Linux.
 
 ```sh
 clojure -M:test
-clojure -X:deps prep :aliases '[:test :checkpoint-owner]'
-clojure -M:test:checkpoint-owner -d test -d integration/checkpoints
+clojure -M:test:checkpoint-owner -d integration/checkpoints
 bash scripts/checkpoint-recovery.sh
 ```
 

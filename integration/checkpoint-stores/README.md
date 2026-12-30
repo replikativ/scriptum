@@ -5,7 +5,7 @@ Use JDK 25 and Clojure CLI. Run either backend independently from this directory
 * `bash run.sh lmdb` requires native LMDB installed.
 * `bash run.sh h2` uses a local H2 database with synchronous writes. The generic Konserve JDBC store uses a separate local Lucene workspace.
 
-Use a disposable local filesystem supporting directory sync and file locks. The test creates its own temporary directory. The Git pin is for integration against [Konserve #227](https://github.com/replikativ/konserve/pull/227) until its release.
+Use a disposable local filesystem supporting directory sync and file locks. The test creates its own temporary directory. The probes inherit Scriptum’s Konserve dependency.
 
 Three separate JVMs exercise the same public checkpoint API on either backend. The first writes A, edits it twice to obtain B and C, retains C independently and creates a sibling from A. It releases the direct holds and pauses inside another private write. The second process must be refused while the first is still alive. The writer then exits abruptly. The third process rejects a mismatched store ID, opens with the right identity and checks that the interrupted reservation is gone. Collection must retain A, B and C and remove the sibling. Releasing the hold on C allows reclamation of B and C. A remains readable.
 

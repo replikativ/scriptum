@@ -27,8 +27,11 @@ fixture_path="${repo_root}/backward-compatibility-test/src"
 old_deps="{:deps {org.replikativ/scriptum {:local/root \"${release_root}\"}} :paths [\"${fixture_path}\"]}"
 current_deps="{:deps {org.replikativ/scriptum {:local/root \"${repo_root}\"}} :paths [\"${fixture_path}\"]}"
 
+# Resolve each checkout as a library from an empty project. Otherwise the
+# current project's direct dependencies also override the released writer.
+cd "${work_root}"
 BACK_COMPAT_ROOT="${store_root}" BACK_COMPAT_CACHE="release-cache" JAVA_OPTS="${compat_java_opts}" \
-  clojure -Sdeps "${old_deps}" -X backward-test/write
-echo "Reading, mutating, and reopening ${release_tag} fixture with $(git rev-parse --short HEAD)"
+  clojure -Srepro -Sdeps "${old_deps}" -X backward-test/write
+echo "Reading, mutating, and reopening ${release_tag} fixture with $(git -C "${repo_root}" rev-parse --short HEAD)"
 BACK_COMPAT_ROOT="${store_root}" BACK_COMPAT_CACHE="current-cache" JAVA_OPTS="${compat_java_opts}" \
-  clojure -Sdeps "${current_deps}" -X backward-test/verify
+  clojure -Srepro -Sdeps "${current_deps}" -X backward-test/verify
