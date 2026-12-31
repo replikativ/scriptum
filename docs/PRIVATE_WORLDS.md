@@ -50,6 +50,21 @@ address a protected ancestor. An unrelated released sibling is unavailable.
 The owner closes the scoped reader when its callback returns. A saved
 descriptor confers no retention.
 
+### Repeated reads of a review basis
+
+During exclusive ownership, `with-snapshot` remembers the last indirect
+ancestor it found and the exact set of held tips, including the seed.
+A repeat read at the same tips checks the requested snapshot metadata and
+blob presence again. It skips checking unrelated records on the way to
+that ancestor. This relies on immutable history remaining stable under
+the owner. Damage elsewhere may first be observed on a later traversal.
+
+The owner drops this evidence before a write or administrative operation,
+on failure and on close. It holds no reader or additional retention claim.
+An inclusion query, a new hold, an edit, recovery and collection always
+perform their own checks. The first indirect read still walks all held
+histories. A direct read of a held tip needs no ancestry check.
+
 ## Recovering a review
 
 1. Record the session before use. Persist the full approved checkpoint

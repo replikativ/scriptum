@@ -33,11 +33,12 @@
         (catch Throwable e (.close ch) (throw e))))
     (catch Throwable e (swap! claims disj path) (throw e))))
 
-(defrecord ^:private Owner [store scope ^FileChannel channel busy dispose!]
+(defrecord ^:private Owner [store scope ^FileChannel channel busy dispose! review]
   Closeable
   (close [_]
     (locking busy
       (when @busy (refuse ::reentrant-access))
+      (reset! review nil)
       (when (.isOpen channel) (dispose!)))))
 
 (defn- valid-name? [root]
@@ -82,7 +83,7 @@
 
 (defn- exclusive
   ([owner f] (exclusive owner :admin f))
-  ([{:keys [^FileChannel channel busy] :as owner} operation f]
+  ([{:keys [^FileChannel channel busy review] :as owner} operation f]
    (locking busy
      (when-not (.isOpen channel) (refuse ::closed))
      ;; Same-thread preparation can hold immutable before/after/target
@@ -90,9 +91,11 @@
      (let [outer @busy]
        (when (and outer (not (and (= outer :read) (#{:read :write} operation))))
          (refuse ::reentrant-access))
+       (when-not (= :read operation) (reset! review nil))
        (reset! busy operation)
        (try
          (f (inventory! owner))
+         (catch Throwable t (reset! review nil) (throw t))
          (finally (reset! busy outer)))))))
 
 (defn- tips [{:keys [canonical roots]}]
@@ -154,7 +157,7 @@
             provisioned (backend/provision! plan create?)
             store (vreset! connected (backend/connect! plan create?))
             scope (backend/bind-store! provisioned)
-            owner (->Owner store scope channel (atom nil) dispose!)]
+            owner (->Owner store scope channel (atom nil) dispose! (atom nil))]
         (backend/validate! store scope create?)
         (when create?
           ;; Probe for absence so the first staged write cannot leave a
@@ -273,6 +276,17 @@
                    (persist! owner state (update state :roots #(reduce dissoc % (keys entries)))))
                  nil))))
 
+(defn- check-read! [{:keys [store review] :as owner} state address]
+  ;; Cache membership only. The owner monitor serializes these reads
+  ;; with any change of protection. Never remember a reader or payload.
+  (let [held (tips state)
+        key [held address]]
+    (when-not (contains? held address)
+      (if (= key @review)
+        (sk/snapshot-lineage store #{address} #{address})
+        (do (require-retained! owner state address)
+            (reset! review key))))))
+
 (defn with-snapshot
   "Read a protected snapshot or ancestor. Readers may nest on the same
   thread and prepare a fresh generation via write-at!. Return plain data
@@ -280,7 +294,7 @@
   [{:keys [store scope] :as owner} address f]
   (exclusive owner :read
              (fn [state]
-               (require-retained! owner state address)
+               (check-read! owner state address)
                (with-open [reader (sc/open-store-snapshot (assoc store ::sk/owner scope)
                                                           (:cache scope) address)]
                  (f reader)))))

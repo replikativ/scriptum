@@ -374,3 +374,52 @@
           (is (= [:interrupted true true] (deref outcome 10000 :timeout)))
           (deref worker 10000 :timeout)
           (is (= #{"base"} (docs o seed))))))))
+
+(deftest repeated-indirect-review-reads
+  (with-open [o (create!)]
+    (let [base (:canonical (cp/inventory o))
+          edits (loop [chain [] tip base]
+                  (if (= 16 (count chain))
+                    chain
+                    (let [name (str "edit" (count chain))
+                          edit (cp/write-at! o name tip #(sc/add-doc % (doc name)))]
+                      (when-let [[slot previous] (peek chain)]
+                        (cp/release! o slot (:attempt previous)))
+                      (recur (conj chain [name edit]) (:snapshot edit)))))
+          address (:snapshot (second (first edits)))
+          [slot last-edit] (peek edits)
+          lineage (sk/snapshot-lineage (:store o) #{base (:snapshot last-edit)})
+          inspect #(docs o address)
+          visits (atom [])
+          read! @#'sk/retained-snapshot]
+      (with-redefs-fn
+        {#'sk/retained-snapshot (fn [store id]
+                                  (swap! visits conj id)
+                                  (read! store id))}
+        (fn []
+          (is (= #{"base" "edit0"} (inspect)))
+          (is (= lineage (set @visits)))
+          (reset! visits [])
+          (dotimes [_ 16] (is (= #{"base" "edit0"} (inspect))))
+          (is (= {address 16} (frequencies @visits)))
+          ;; An already materialized file cannot stand in for a
+          ;; missing durable blob on the cached membership path.
+          (with-redefs [k/exists? (constantly false)]
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing blob" (inspect))))
+          (reset! visits [])
+          (is (= #{"base" "edit0"} (inspect)))
+          (is (= lineage (set @visits)))
+          (reset! visits [])
+          (is (true? (cp/includes? o (:snapshot last-edit) address)))
+          (is (some #{base} @visits))
+          (cp/collect! o)
+          (reset! visits [])
+          (is (= #{"base" "edit0"} (inspect)))
+          (is (= lineage (set @visits)))
+          (is (= ::failed (error #(cp/with-snapshot o address
+                                    (fn [_] (throw (ex-info "failed" {:type ::failed})))))))
+          (reset! visits [])
+          (is (= #{"base" "edit0"} (inspect)))
+          (is (= lineage (set @visits)))
+          (cp/release! o slot (:attempt last-edit))
+          (is (= ::cp/unheld-snapshot (error inspect))))))))
