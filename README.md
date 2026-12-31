@@ -673,6 +673,30 @@ directory identity and prevents reopening. Do not share the store with another
 index or collector. Dedicated stores use format 4. Ordinary stores stay
 on format 3 and cannot be converted in place.
 
+#### Private Spindel worlds
+
+Add Yggdrasil 0.5.74 and Spindel 0.3.244 to the application. Use a dedicated
+owner as above. Persist a fresh host authority UUID before first use and
+reuse it only for recovery of that host. Keep the owner open until all
+worlds and reviews have been released.
+
+```clojure
+(require '[scriptum.yggdrasil.checkpoints :as worlds]
+         '[org.replikativ.spindel.stores :as stores]
+         '[org.replikativ.spindel.stores.yggdrasil :as y])
+
+(stores/register! root :search (y/world-store (worlds/system owner authority)))
+(def search-ref (stores/store-ref root :search))
+(stores/view-in root search-ref #(scriptum.core/count-store-snapshot % :all))
+```
+
+A fork can edit a private index and prepare its changes against another
+world. The canonical seed stays fixed. Read the [recovery contract](docs/PRIVATE_WORLDS.md)
+before issuing work. The [executable example](integration/checkpoint-stores/worlds.clj)
+shows how to restore a review and release old sessions. Run it with
+`bash integration/checkpoint-stores/worlds.sh file`, `lmdb` or `h2` after
+compiling Java.
+
 **Host requirements for other Konserve backends.** Enforce exclusive
 access across machines, including creation, recovery and collection.
 Provide an authoritative fresh namespace. Scriptum checks that the store

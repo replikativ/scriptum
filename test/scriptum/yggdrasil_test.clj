@@ -60,8 +60,20 @@
 ;; ============================================================
 
 (deftest ^:compliance full-compliance-suite
-  (testing "scriptum passes yggdrasil compliance suite"
-    (compliance/run-compliance-tests (make-fixture))))
+  (let [fixture (make-fixture)]
+    (if (ns-resolve 'yggdrasil.types 'deleted-snapshot-ids)
+      ;; The ordinary adapter implements the original deletion-list API.
+      ;; Under the newer protocol the coordinator MUST reject it. Exercise
+      ;; every other compliance test, including those after the sweep test.
+      (doseq [[_ tests] compliance/all-tests
+              check tests]
+        (if (= check compliance/test-gc-sweep)
+          (testing "legacy collection cannot accept a retention list"
+            (is (= ::p/unknown-sweep-contract
+                   (try (check fixture) :accepted
+                        (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))
+          (check fixture)))
+      (compliance/run-compliance-tests fixture))))
 
 ;; ============================================================
 ;; Individual test groups (for targeted debugging)
@@ -151,3 +163,20 @@
     (compliance/test-as-of-data-consistency fix)
     (compliance/test-delete-entry-consistency fix)
     (compliance/test-overwrite-entry fix)))
+
+(deftest direct-sweep-cannot-discard-retained-ids
+  (when (ns-resolve 'yggdrasil.types 'deleted-snapshot-ids)
+    (let [{:keys [create-system mutate commit close!]} (make-fixture)
+          sys (create-system)]
+      (try
+        (let [s (-> sys mutate (commit "one"))
+              id (p/snapshot-id s)
+              s (-> s mutate (commit "two"))
+              before (vec (p/history s))]
+          (is (not= id (p/snapshot-id s)))
+          (is (false? (:garbage-collectable (p/capabilities s))))
+          (is (= ::p/unknown-sweep-contract
+                 (try (p/gc-sweep! s #{id}) :accepted
+                      (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
+          (is (= before (vec (p/history s)))))
+        (finally (close! sys))))))

@@ -338,3 +338,39 @@
                {:backend :memory :id (random-uuid)}]]
     (is (= ::cp/unsupported-store (error #(cp/create! cfg *token* [])))))
   (is (not (.exists (io/file (:path *config*))))))
+
+(deftest interrupted-collection-drains-dispatched-deletes
+  (with-open [o (create!)]
+    (let [s (:store o)
+          seed (:canonical (cp/inventory o))
+          victim (random-uuid)
+          _ (k/assoc s victim "unreferenced" {:sync? true})
+          _ (Thread/sleep 10)
+          started (promise)
+          released (promise)
+          finished (promise)
+          caller (promise)
+          outcome (promise)
+          original k/dissoc]
+      (with-redefs [k/dissoc (fn [store key opts]
+                               (if (= victim key)
+                                 (try (deliver started true)
+                                      (deref released 10000 :timeout)
+                                      (original store key opts)
+                                      (finally (deliver finished true)))
+                                 (original store key opts)))]
+        (let [worker (future
+                       (deliver caller (Thread/currentThread))
+                       (let [status (try (cp/collect! o) :returned
+                                         (catch InterruptedException _ :interrupted)
+                                         (catch Throwable _ :failed))]
+                         (deliver outcome [status (realized? finished) (Thread/interrupted)])))]
+          (try
+            (is (= true (deref started 10000 :timeout)))
+            (.interrupt ^Thread @caller)
+            (is (= :blocked (deref outcome 300 :blocked)))
+            (finally (deliver released true)))
+          (is (= true (deref finished 10000 :timeout)))
+          (is (= [:interrupted true true] (deref outcome 10000 :timeout)))
+          (deref worker 10000 :timeout)
+          (is (= #{"base"} (docs o seed))))))))

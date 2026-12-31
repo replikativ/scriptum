@@ -3,6 +3,13 @@
  :aliases {:lmdb {:extra-deps {org.replikativ/konserve-lmdb {:mvn/version "0.1.19"}}}
            :h2 {:extra-deps {org.replikativ/konserve-jdbc {:mvn/version "0.2.105"}
                              com.h2database/h2 {:mvn/version "2.1.214"}}}
+           :worlds {:extra-deps {org.replikativ/spindel {:mvn/version "0.3.244"}
+                                 org.replikativ/yggdrasil {:mvn/version "0.5.74"}}
+                    :jvm-opts ["-XX:ActiveProcessorCount=2" "-Xmx768m"
+                               "--add-modules=jdk.incubator.vector"
+                               "--enable-native-access=ALL-UNNAMED"
+                               "-Dspindel.stores.threads=2"]
+                    :main-opts ["-m" "worlds"]}
            :probe {:jvm-opts ["-XX:ActiveProcessorCount=2" "-Xmx768m"
                               "--add-modules=jdk.incubator.vector"
                               "--enable-native-access=ALL-UNNAMED"]

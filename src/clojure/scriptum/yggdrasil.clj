@@ -81,12 +81,21 @@
               (recur (into queue parents)
                      (conj visited current)))))))))
 
+(def ^:private deletion-list?
+  ;; The 0.4 protocol inverted the positional argument before 0.5 added
+  ;; SweepContract. Check the legacy declaration too. Missing metadata
+  ;; must disable deletion, including on a direct call to gc-sweep!.
+  (and (not (ns-resolve 'yggdrasil.protocols 'SweepContract))
+       (not (ns-resolve 'yggdrasil.types 'deleted-snapshot-ids))
+       (= '([this snapshot-ids] [this snapshot-ids opts])
+          (:arglists (meta #'p/gc-sweep!)))))
+
 (defrecord ScriptumSystem [base-path writers current-branch-name system-name]
   p/SystemIdentity
   (system-id [_] (or system-name (str "scriptum:" base-path)))
   (system-type [_] :scriptum)
   (capabilities [_]
-    (t/->Capabilities true true true true false false true true true))
+    (t/->Capabilities true true true true false false deletion-list? true true))
 
   p/Snapshotable
   (snapshot-id [_]
@@ -284,6 +293,9 @@
 
   (gc-sweep! [this snapshot-ids] (p/gc-sweep! this snapshot-ids nil))
   (gc-sweep! [this snapshot-ids opts]
+    (when-not deletion-list?
+      (throw (ex-info "Ordinary Scriptum collection requires the deletion-list API"
+                      {:type ::p/unknown-sweep-contract})))
     ;; RETURNS THE SYSTEM, because that is what the yggdrasil this depends on
     ;; asks for: 0.2.14's `gc-sweep!` says "Returns new system with snapshots
     ;; removed". An earlier version of this returned a reclamation report, which
