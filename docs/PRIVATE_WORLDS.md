@@ -81,3 +81,11 @@ adapter does not participate in coordinated sweeps. The older
 candidates under Yggdrasil 0.2.14. Scriptum refuses direct sweeps under the
 retention protocol, including 0.4.65 which predates the coordinated guard
 in 0.5.74. Unknown protocol declarations disable legacy collection.
+
+The owner holds its lock through the end of a sweep even when the
+waiting thread is interrupted. Konserve 0.9.428 and 0.9.429 can otherwise
+return while a deletion is still pending. Scriptum permits only one
+outstanding individual delete at a time and waits before propagating
+interruption. Native batch operations remain available. A reported failure
+can follow partial deletion of unprotected data. Retry collection after
+revalidating the inventory.

@@ -25,11 +25,11 @@
         ;; would land under a second address and stop sharing. The manifest
         ;; carries no format version to detect that; the namespace is
         ;; unreleased, so no migration is provided.
-        org.replikativ/konserve {:mvn/version "0.9.428"}}
+        org.replikativ/konserve {:mvn/version "0.9.429"}}
 
  :aliases
  {;; Sibling checkouts, for co-development across the replikativ stack.
-  ;; Not required to build — konserve 0.9.428 carries everything this needs.
+  ;; Not required to build — konserve 0.9.429 carries everything this needs.
   :local
   {:override-deps {org.replikativ/konserve {:local/root "../konserve"}}}
 

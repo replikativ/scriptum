@@ -2022,6 +2022,28 @@
                                (or (.listFiles (io/file cache)) [])))]
      {:blobs blobs :views views :snapshot-views snap-views})))
 
+(defn- sweep-and-wait! [store live cutoff]
+  ;; In Konserve 0.9.428 and 0.9.429, a rejected submission can strand
+  ;; earlier deletes in the group. An interrupted wait can also leave a
+  ;; worker running. Submit one at a time. Shield the synchronous collector
+  ;; from interruption of its caller until all its work has ended.
+  (let [job (future (kgc/sweep! store live cutoff 1000 {:sync? true :concurrency 1}))
+        interrupted (volatile! nil)]
+    (try
+      (loop []
+        (let [result (try @job
+                          (catch InterruptedException e
+                            (vreset! interrupted e)
+                            ::retry)
+                          (catch java.util.concurrent.ExecutionException e
+                            (throw (.getCause e))))]
+          (cond
+            (= ::retry result) (recur)
+            @interrupted (throw @interrupted)
+            :else result)))
+      (finally
+        (when @interrupted (.interrupt (Thread/currentThread)))))))
+
 (defn gc!
   "Collect blobs no branch references any more.
 
@@ -2110,5 +2132,4 @@
      ;; mark never saw to a snapshot the sweep is about to delete. See
      ;; `store-locks` — verifying after the write cannot catch it.
      (with-store-lock store
-       (kgc/sweep! store (into (mark store extra-snapshots) extra-keys)
-                   cutoff 1000 {:sync? true})))))
+       (sweep-and-wait! store (into (mark store extra-snapshots) extra-keys) cutoff)))))
