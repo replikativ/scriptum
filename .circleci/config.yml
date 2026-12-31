@@ -82,6 +82,12 @@ jobs:
             clojure -M:test:private-worlds:ownership-model -d formal/test -d test
             bash integration/checkpoint-stores/worlds.sh file
             bash integration/checkpoint-stores/worlds.sh h2
+      - run:
+          name: Verify private LMDB creation and recovery
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y liblmdb0
+            bash integration/checkpoint-stores/worlds.sh lmdb
 
   backward-compatibility:
     executor: clojure-java22

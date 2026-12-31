@@ -151,8 +151,9 @@
                        (swap! claims disj lock))))]
     (try
       (let [create? (= mode :create)
-            scope (backend/provision! plan create?)
+            provisioned (backend/provision! plan create?)
             store (vreset! connected (backend/connect! plan create?))
+            scope (backend/bind-store! provisioned)
             owner (->Owner store scope channel (atom nil) dispose!)]
         (backend/validate! store scope create?)
         (when create?
