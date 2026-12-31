@@ -61,14 +61,33 @@
   "Provision only new stores. The host fences creation on generic backends."
   [{:keys [path cache config enrollment]} create?]
   (when create?
-    (when (and path (not (.mkdir (io/file path)))) (refuse :store-create-failed))
+    ;; LMDB owns directory creation. Refuse *any* pre-existing path, even
+    ;; an empty directory that store-exists? would classify as absent.
+    (when (and path
+               (not (if (= :lmdb (:backend config))
+                      (Files/notExists (.toPath (io/file path)) (make-array LinkOption 0))
+                      (.mkdir (io/file path)))))
+      (refuse :store-create-failed))
     (when-not (.mkdir (io/file cache)) (refuse :cache-create-failed))
     (force-directory! (.getParent (.toPath (io/file cache)))))
   ;; Store only stable identity fields. Connection settings stay private.
   (cond-> {:id (:id config) :enrollment enrollment
            :cache cache :cache-key (directory-id cache)}
-    path (assoc :path path :store-key (directory-id path))
+    path (assoc :path path)
+    (and path (not (and create? (= :lmdb (:backend config)))))
+    (assoc :store-key (directory-id path))
     (not= :file (:backend config)) (assoc :backend (:backend config))))
+
+(defn bind-store!
+  "Record the identity of a newly created LMDB directory under the owner
+  lock. On reopen keep the identity sampled before backend access."
+  [{:keys [path store-key] :as scope}]
+  (let [bound (if (and path (nil? store-key))
+                (do (force-directory! (.getParent (.toPath (io/file path))))
+                    (assoc scope :store-key (directory-id path)))
+                scope)]
+    (check-paths! bound)
+    bound))
 
 (defn connect! [{:keys [path config]} create?]
   ;; Opening an arbitrary directory through LMDB would create database files
@@ -80,8 +99,8 @@
                   (Files/isRegularFile data opts)
                   (Files/notExists data opts))
         (refuse :wrong-store))))
-  ;; Local stores already have their dedicated, atomically reserved directory.
-  (if (and create? (nil? path))
+  ;; Only the file backend connects to a pre-reserved directory.
+  (if (and create? (not= :file (:backend config)))
     (do (when-not (false? (ks/store-exists? config {:sync? true})) (refuse :store-create-failed))
         (ks/create-store config {:sync? true}))
     (ks/connect-store config {:sync? true})))
@@ -91,7 +110,7 @@
     (refuse :unsupported-store))
   ;; A backend existence probe may see only a marker. Never enroll an
   ;; unmarked namespace whose other keys would later be swept.
-  (when (and create? (nil? (:path scope)))
+  (when (and create? (not= :file (get scope :backend :file)))
     (let [entries (k/keys store {:sync? true})]
       (when-not (and (coll? entries) (empty? entries))
         (refuse :store-create-failed))))

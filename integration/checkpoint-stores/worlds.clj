@@ -186,10 +186,27 @@
      :dbname (str dir "/db;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE")}
     {:backend backend :id (random-uuid) :path (str dir "/index")}))
 
+(defn- refuse-existing-lmdb! [dir]
+  (let [path (java.io.File. dir "unrelated")
+        cfg {:backend :lmdb :path (.getAbsolutePath path) :id (random-uuid)}
+        token (random-uuid)
+        refused? #(= ::cp/store-create-failed
+                     (reason (fn [] (with-open [_ (cp/create! cfg token [])] :created))))]
+    (assert (.mkdir path))
+    (check :reject-empty-directory (refused?))
+    (check :no-database-created (empty? (.list path)))
+    (let [marker (java.io.File. path "existing")]
+      (spit marker "preserve")
+      (check :reject-populated-directory (refused?))
+      (check :untouched (= ["existing"] (vec (.list path))))
+      (check :preserved (= "preserve" (slurp marker))))
+    (check :no-local-cache (not (.exists (java.io.File. (str path ".cache-" token)))))))
+
 (defn- trial! [dir backend]
   (let [cfg (config dir backend)
         token (random-uuid)]
     (reset! checks [])
+    (when (= backend :lmdb) (refuse-existing-lmdb! dir))
     (let [base (with-open [owner (cp/create! cfg token [(doc "A")])] (exercise! owner))]
       (with-open [owner (cp/open! cfg token)]
         (check :reopened (= {:canonical base :roots {}} (cp/inventory owner)))

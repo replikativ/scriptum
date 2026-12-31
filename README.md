@@ -627,8 +627,10 @@ including a new UUID `:id`, and a separate fresh UUID `enrollment` outside
 the store before calling `create!`.
 
 - For `:backend :file` or `:backend :lmdb`, supply a new absolute `:path`
-  under an existing private directory. Scriptum reserves it with an atomic
-  directory creation and creates a sibling workspace and lock. LMDB accepts
+  under an existing private directory. Scriptum creates a sibling workspace
+  and lock. It reserves the file directory itself. For LMDB, keep exclusive
+  control of the parent directory while Konserve creates the database.
+  Both paths must be absent before creation. LMDB accepts
   an optional `:map-size`. Install Konserve LMDB and require
   `konserve-lmdb.store` to register it. No other options are accepted for
   these two backends. Only the file backend requires Konserve's
