@@ -150,6 +150,30 @@
       (with-open [d (sk/konserve-directory s (cache) "main")]
         (is (= #{"durable in konserve"} (bodies d)))))))
 
+(deftest sync-only-needs-fresh-files
+  (let [s (store)]
+    (with-open [d (sk/konserve-directory s (cache) "main")]
+      (add-doc! d "base"))
+    (let [base (sk/branch-snapshot s "main")
+          cold (str *root* "/cold")
+          {:keys [directory state]} (sk/detached-directory s cold "work" base)]
+      (with-open [d directory]
+        (let [inherited (vec (.listAll d))]
+          (is (seq inherited))
+          (with-open [o (.createOutput d "extra" IOContext/DEFAULT)]
+            (.writeInt o 42))
+          (.sync d (conj inherited "extra"))
+          (.sync d inherited)
+          (is (not-any? #(.exists (io/file cold "work" %)) inherited)
+              "sync does not download immutable files from the base")
+          (.syncMetaData d)))
+      (is (= base (sk/branch-snapshot s "main")))
+      (is (not= base (:pointer @state)))
+      (with-open [d (sk/snapshot-directory s (str *root* "/reopen") (:pointer @state))
+                  in (.openInput d "extra" IOContext/DEFAULT)]
+        (is (= 42 (.readInt in)))
+        (is (= #{"base"} (bodies d)))))))
+
 (deftest fork-shares-blobs-and-then-diverges
   (testing "forking copies a manifest; the two branches keep the shared document
             and each sees only its own additions"
