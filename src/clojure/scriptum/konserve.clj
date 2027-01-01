@@ -1107,41 +1107,38 @@
          ;; The guard opens here and closes at the flip, because that whole span
          ;; is one values-then-pointer sequence: a collection landing inside it
          ;; would sweep blobs the snapshot is about to name. See konserve.gc-guard.
-         ;; MATERIALIZE BEFORE FSYNC. `.sync` opens each name for WRITE, so a
-         ;; name the manifest holds but this view has not touched is absent and
-         ;; throws NoSuchFileException. IndexWriter.startCommit syncs every file
-         ;; of the commit, inherited ones included, and today they happen to be
-         ;; materialized by the writer's constructor — an accidental invariant
-         ;; Lucene does not promise. `rename` already orders it this way.
-         (doseq [^String n names]
-           (when-let [a (get (files-now) n)]
-             (link-into-view! store cache branch n a)))
-         (.sync live names)
-         (open-guard!)
-         ;; RELEASE THE GUARD IF THIS THROWS. It is closed by the pointer flip
-         ;; that makes these blobs reachable — but only on the success path, so
-         ;; an upload or manifest failure left the sequence open for the life of
-         ;; the process, pinning the store's safe point and stopping collection
-         ;; entirely. What was written before the failure is unreachable, i.e.
-         ;; garbage, so releasing is exactly right: a later retry re-uploads
-         ;; under the same content addresses.
-         ;; BLOBS IN PARALLEL, THEN THE POINTER — the shape datahike uses, and the
-         ;; one an object store needs. These writes are independent of each other:
-         ;; a blob is content-addressed, so nothing orders one against another,
-         ;; and the only real barrier is that all of them precede the snapshot and
-         ;; pointer `syncMetaData` writes. Sequentially this cost one round trip
-         ;; per segment — measured at 502 ms for a commit against 60 ms-per-PUT
-         ;; latency, where the blobs alone were 4 of the 6 writes.
-         ;;
-         ;; Outside `lock`, deliberately. Holding it across the uploads made a
-         ;; merge thread blocked here hold the IndexWriter monitor for the length
-         ;; of a remote round trip, stalling the whole writer. The lock exists for
-         ;; the manifest atom, which is touched below and not here.
-         ;;
-         ;; Concurrent `k/bassoc` is safe: konserve locks per key, and two names
-         ;; with identical content resolve to one key holding the same bytes.
+         ;; Lucene syncs the entire commit, including immutable files inherited
+         ;; from the base. A manifest entry already names a durable blob.
+         ;; Forcing a local cache link would even download a cold segment just
+         ;; to sync it. Use the same manifest cut for the local sync and upload.
+         ;; Unknown names still go to Lucene so missing files fail as before.
+         (ensure-open!)
          (let [have (files-now)
-               fresh (remove #(contains? have %) names)
+               fresh (into [] (remove #(contains? have %)) names)
+               _ (.sync live fresh)
+               _ (open-guard!)
+               ;; RELEASE THE GUARD IF THIS THROWS. It is closed by the pointer flip
+               ;; that makes these blobs reachable — but only on the success path, so
+               ;; an upload or manifest failure left the sequence open for the life of
+               ;; the process, pinning the store's safe point and stopping collection
+               ;; entirely. What was written before the failure is unreachable, i.e.
+               ;; garbage, so releasing is exactly right: a later retry re-uploads
+               ;; under the same content addresses.
+               ;; BLOBS IN PARALLEL, THEN THE POINTER — the shape datahike uses, and the
+               ;; one an object store needs. These writes are independent of each other:
+               ;; a blob is content-addressed, so nothing orders one against another,
+               ;; and the only real barrier is that all of them precede the snapshot and
+               ;; pointer `syncMetaData` writes. Sequentially this cost one round trip
+               ;; per segment — measured at 502 ms for a commit against 60 ms-per-PUT
+               ;; latency, where the blobs alone were 4 of the 6 writes.
+               ;;
+               ;; Outside `lock`, deliberately. Holding it across the uploads made a
+               ;; merge thread blocked here hold the IndexWriter monitor for the length
+               ;; of a remote round trip, stalling the whole writer. The lock exists for
+               ;; the manifest atom, which is touched below and not here.
+               ;;
+               ;; Concurrent `k/bassoc` is safe: konserve locks per key, and two names
+               ;; with identical content resolve to one key holding the same bytes.
                upload
                (fn [^String n]
                  (let [vf (view-file cache branch n)
